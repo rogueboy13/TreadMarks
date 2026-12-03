@@ -1,0 +1,81 @@
+# GitHub Actions build file for TreadMarks (Windows, 32-bit).
+# Builds TM.exe from the source with the tank-type limit raised.
+# Put this file at .github/workflows/build.yml in your fork of the repository.
+name: Build TreadMarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_tank_types:
+        description: "Maximum number of tank types the game will list (original: 100)"
+        required: true
+        default: "1000"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Raise the tank limit
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import re
+          n = "${{ inputs.max_tank_types }}"
+          assert n.isdigit() and int(n) >= 1, "max_tank_types must be a number"
+          p = "src/game/TankGame.h"
+          s = open(p, "rb").read().decode("latin1")
+          s, c = re.subn(r"#define MaxTankTypes \d+", "#define MaxTankTypes " + n, s)
+          assert c == 1, "MaxTankTypes line not found in TankGame.h"
+          open(p, "wb").write(s.encode("latin1"))
+          PYEOF
+          grep -n "MaxTankTypes" src/game/TankGame.h
+
+      - name: Install zlib (32-bit)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install zlib:x86-windows
+
+      - name: Download SFML 2.5.1 and GLEW 2.1.0 (32-bit)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory deps | Out-Null
+          Invoke-WebRequest "https://www.sfml-dev.org/files/SFML-2.5.1-windows-vc15-32-bit.zip" -OutFile sfml.zip
+          Expand-Archive sfml.zip -DestinationPath deps
+          Invoke-WebRequest "https://github.com/nigels-com/glew/releases/download/glew-2.1.0/glew-2.1.0-win32.zip" -OutFile glew.zip
+          Expand-Archive glew.zip -DestinationPath deps
+          Get-ChildItem deps
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $ws = "${{ github.workspace }}".Replace('\','/')
+          $vc = "$env:VCPKG_INSTALLATION_ROOT".Replace('\','/')
+          cmake -S . -B build -A Win32 `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DPATH_ZLIB="$vc/installed/x86-windows" `
+            -DPATH_SFML="$ws/deps/SFML-2.5.1" `
+            -DPATH_GLEW="$ws/deps/glew-2.1.0"
+
+      - name: Build the game
+        shell: pwsh
+        run: cmake --build build --config Release --target TM --parallel
+
+      - name: Collect files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          $exe = Get-ChildItem build -Recurse -Filter TM.exe | Select-Object -First 1
+          Copy-Item $exe.FullName out/
+          Copy-Item deps/SFML-2.5.1/bin/*.dll out/
+          Copy-Item deps/glew-2.1.0/bin/Release/Win32/glew32.dll out/
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x86-windows/bin/zlib1.dll" out/
+          Get-ChildItem out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TreadMarks-build
+          path: out/
