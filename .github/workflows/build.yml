@@ -32,6 +32,20 @@ jobs:
           PYEOF
           grep -n "MaxTankTypes" src/game/TankGame.h
 
+      - name: Make the build work without Qt
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import re
+          # A few blocks that use the Qt-only dedicated-server window are guarded by
+          # "not HEADLESS" instead of "Qt available". Re-guard them so a build without Qt compiles.
+          for p in ("src/game/TankGame.cpp", "src/game/TankRacing.cpp"):
+              s = open(p, "rb").read().decode("latin1")
+              s, c = re.subn(r"#ifndef HEADLESS(?=(?:(?!#endif)[\s\S])*?GetDedicatedWin)", "#ifdef QT_CORE_LIB", s)
+              print(p, "blocks changed:", c)
+              open(p, "wb").write(s.encode("latin1"))
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
@@ -61,7 +75,10 @@ jobs:
 
       - name: Build the game
         shell: pwsh
-        run: cmake --build build --config Release --target TM --parallel
+        run: |
+          # allow the old <experimental/filesystem> header and quiet old-API warnings
+          $env:CL = "/D_SILENCE_EXPERIMENTAL_FILESYSTEM_DEPRECATION_WARNING /D_WINSOCK_DEPRECATED_NO_WARNINGS /D_CRT_SECURE_NO_WARNINGS"
+          cmake --build build --config Release --target TM --parallel
 
       - name: Collect files
         shell: pwsh
