@@ -37,11 +37,11 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install zlib:x86-windows
 
-      - name: Download SFML 2.5.1 and GLEW 2.1.0 (32-bit)
+      - name: Download SFML 2.4.1 and GLEW 2.1.0 (32-bit)
         shell: pwsh
         run: |
           New-Item -ItemType Directory deps | Out-Null
-          Invoke-WebRequest "https://www.sfml-dev.org/files/SFML-2.5.1-windows-vc15-32-bit.zip" -OutFile sfml.zip
+          Invoke-WebRequest "https://www.sfml-dev.org/files/SFML-2.4.1-windows-vc14-32-bit.zip" -OutFile sfml.zip
           Expand-Archive sfml.zip -DestinationPath deps
           Invoke-WebRequest "https://github.com/nigels-com/glew/releases/download/glew-2.1.0/glew-2.1.0-win32.zip" -OutFile glew.zip
           Expand-Archive glew.zip -DestinationPath deps
@@ -54,10 +54,9 @@ jobs:
           $vc = "$env:VCPKG_INSTALLATION_ROOT".Replace('\','/')
           cmake -S . -B build -A Win32 `
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
-            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DCMAKE_POLICY_DEFAULT_CMP0074=NEW `
             -DPATH_ZLIB="$vc/installed/x86-windows" `
-            -DPATH_SFML="$ws/deps/SFML-2.5.1" `
+            -DPATH_SFML="$ws/deps/SFML-2.4.1" `
             -DPATH_GLEW="$ws/deps/glew-2.1.0"
 
       - name: Build the game
@@ -70,9 +69,13 @@ jobs:
           New-Item -ItemType Directory out | Out-Null
           $exe = Get-ChildItem build -Recurse -Filter TM.exe | Select-Object -First 1
           Copy-Item $exe.FullName out/
-          Copy-Item deps/SFML-2.5.1/bin/*.dll out/
+          Copy-Item deps/SFML-2.4.1/bin/*.dll out/
           Copy-Item deps/glew-2.1.0/bin/Release/Win32/glew32.dll out/
-          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x86-windows/bin/zlib1.dll" out/
+          $vc = "$env:VCPKG_INSTALLATION_ROOT".Replace('\','/')
+          Get-ChildItem "$vc/installed/x86-windows/bin" -Filter "z*.dll" | Copy-Item -Destination out/
+          # Visual C++ runtime DLLs, so an old copy in the game folder cannot clash with this build
+          $crt = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x86\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue | Select-Object -Last 1
+          if ($crt) { Copy-Item "$($crt.FullName)\*.dll" out/ } else { Write-Host "CRT redist folder not found" }
           Get-ChildItem out
 
       - uses: actions/upload-artifact@v4
