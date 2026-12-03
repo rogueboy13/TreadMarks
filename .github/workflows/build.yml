@@ -46,6 +46,77 @@ jobs:
               open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
+      - name: Add boost and crosshair
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import re, sys
+          D = "src/game/"
+
+          def patch(fname, edits):
+              p = D + fname
+              s = open(p, "rb").read().decode("latin1")
+              for desc, pat, rep, expect in edits:
+                  s, c = re.subn(pat, rep, s, count=0 if expect > 1 else 0, flags=re.M)
+                  if c != expect:
+                      sys.exit("PATCH FAILED in %s: '%s' matched %d time(s), expected %d" % (fname, desc, c, expect))
+                  print("ok:", fname, "-", desc)
+              open(p, "wb").write(s.encode("latin1"))
+
+          patch("TankGame.h", [
+              ("control count",   r"#define NumControls 21", "#define NumControls 22", 1),
+              ("control id",      r"CEID_CamReset(\s*\};)", r"CEID_CamReset, CEID_Boost\1", 1),
+              ("input state",     r"\bint SpaceBar;", "int SpaceBar, Boost;", 1),
+          ])
+
+          patch("EntityTank.h", [
+              ("attribute id",    r"(#define ATT_FIRE[^\r\n]*)(\r?\n)", r"\1\2#define ATT_BOOST\t\t0x7a940505\2", 1),
+              ("type field",      r"float type_maxspeed, type_accelspeed, type_turretspeed, crudforce;",
+                                  "float type_maxspeed, type_accelspeed, type_turretspeed, crudforce, type_boostscale;", 1),
+              ("tank field",      r"\bint Fire, TankMode;", "int Fire, TankMode, boost;", 1),
+          ])
+
+          patch("EntityRacetank.cpp", [
+              ("type default",    r"type_turretspeed = 80\.0f;", "type_turretspeed = 80.0f; type_boostscale = 1.5f;", 1),
+              ("type parse",      r'(if\(cfg->FindKey\("accelspeed"\)\) cfg->GetFloatVal\(&type_accelspeed\);)',
+                                  r'\1 if(cfg->FindKey("boostscale")) cfg->GetFloatVal(&type_boostscale);', 1),
+              ("SetInt",          r"(if\(type == ATT_FIRE\)\{ Fire = attr; return true; \})",
+                                  r"\1 if(type == ATT_BOOST){ boost = attr; return true; }", 1),
+              ("speed",           r"vh\.Config\(1, accelspeed \* \(health \* 0\.01f \+ 0\.99f\), maxspeed \* \(health \* 0\.5f \+ 0\.5f\) \* \(skill \* 0\.5f \+ 0\.5f\) \* flag_speedscale\);",
+                                  "{ float boostmul = (boost && TP->type_boostscale > 0.0f) ? TP->type_boostscale : 1.0f; "
+                                  "vh.Config(1, accelspeed * boostmul * (health * 0.01f + 0.99f), "
+                                  "maxspeed * boostmul * (health * 0.5f + 0.5f) * (skill * 0.5f + 0.5f) * flag_speedscale); }", 1),
+          ])
+          # constructor init: only the first "Fire = 0;" (the constructor); the later one is the death reset
+          p = D + "EntityRacetank.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          s, c = re.subn(r"^(\t+)Fire = 0;", r"\1Fire = 0; boost = 0;", s, count=1, flags=re.M)
+          if c != 1: sys.exit("PATCH FAILED: tank constructor init")
+          open(p, "wb").write(s.encode("latin1")); print("ok: EntityRacetank.cpp - constructor init")
+
+          patch("TankGame.cpp", [
+              ("input init",      r"^(\s*)SpaceBar = 0;", r"\1SpaceBar = 0; Boost = 0;", 1),
+              ("default key",     r"(Controls\[20\]\.Set\([^;]*\);)", r'\1 Controls[21].Set("Boost", "LSHIFT", "", "", CEID_Boost);', 1),
+              ("key down",        r"(case CEID_Fire : if\(CurrentMenu == MP_None\) InputState\.SpaceBar = 1; break;)",
+                                  r"\1 case CEID_Boost : if(CurrentMenu == MP_None) InputState.Boost = 1; break;", 1),
+              ("key up",          r"(case CEID_Fire : InputState\.SpaceBar = 0; break;)",
+                                  r"\1 case CEID_Boost : InputState.Boost = 0; break;", 1),
+              ("send to tank",    r"(PlayerEnt->SetInt\(ATT_FIRE, Fire\);)", r"\1 PlayerEnt->SetInt(ATT_BOOST, InputState.Boost);", 1),
+          ])
+          # crosshair: a "+" in the middle of the screen, drawn like the other HUD text
+          p = D + "TankGame.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          start = s.find("void CTankGame::DoHUD()")
+          marker = "float z = 2.0f; // same as near clip plane"
+          i = s.find(marker, start)
+          if start < 0 or i < 0: sys.exit("PATCH FAILED: HUD marker not found")
+          cross = ('{ static EntityGID CrosshairID = 0; EntityBase *crossent = VW.GetEntity(CrosshairID); '
+                   'if(!crossent){ crossent = VW.AddEntity("text", "font1", CVec3(0.5f, 0.475f, 2.0f), CVec3(0.02f, 0.05f, 0.0f), NULL, 0, FLAG_TEXT_CENTERX, 0, 0); '
+                   'if(crossent){ CrosshairID = crossent->GID; crossent->SetString(ATT_TEXT_STRING, "+"); } } } ')
+          s = s[:i] + cross + s[i:]
+          open(p, "wb").write(s.encode("latin1")); print("ok: TankGame.cpp - crosshair")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
@@ -89,13 +160,43 @@ jobs:
           Copy-Item deps/SFML-2.4.1/bin/*.dll out/
           Copy-Item deps/glew-2.1.0/bin/Release/Win32/glew32.dll out/
           $vc = "$env:VCPKG_INSTALLATION_ROOT".Replace('\','/')
-          Get-ChildItem "$vc/installed/x86-windows/bin" -Filter "z*.dll" | Copy-Item -Destination out/
+          $bin = "$vc/installed/x86-windows/bin"
+          Get-ChildItem $bin
+          $z = Get-ChildItem $bin -Filter *.dll | Where-Object { $_.Name -match '^(lib)?z' }
+          if (-not $z) { throw "no zlib DLL found in $bin" }
+          $z | Copy-Item -Destination out/
+          # TM.exe asks for libz.dll, but this zlib is named zlib1.dll, so make a copy under that name
+          if ((Test-Path out/zlib1.dll) -and -not (Test-Path out/libz.dll)) { Copy-Item out/zlib1.dll out/libz.dll }
           # Visual C++ runtime DLLs, so an old copy in the game folder cannot clash with this build
           $crt = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x86\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue | Select-Object -Last 1
           if ($crt) { Copy-Item "$($crt.FullName)\*.dll" out/ } else { Write-Host "CRT redist folder not found" }
           Get-ChildItem out
 
+      - name: Check that no DLL is missing
+        shell: bash
+        run: |
+          python -m pip install pefile
+          python - <<'PYEOF'
+          import os, sys, pefile
+          out = "out"
+          have = {f.lower() for f in os.listdir(out)}
+          sysdir = r"C:\Windows\SysWOW64"
+          bad = False
+          for f in sorted(os.listdir(out)):
+              if not f.lower().endswith((".exe", ".dll")):
+                  continue
+              pe = pefile.PE(os.path.join(out, f), fast_load=True)
+              pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
+              names = [e.dll.decode().lower() for e in getattr(pe, "DIRECTORY_ENTRY_IMPORT", [])]
+              missing = [d for d in names if d not in have and not d.startswith("api-ms-")
+                         and not os.path.exists(os.path.join(sysdir, d))]
+              print(f, "needs", len(names), "DLLs; missing:", missing)
+              bad = bad or bool(missing)
+          sys.exit(1 if bad else 0)
+          PYEOF
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: TreadMarks-build
           path: out/
