@@ -46,7 +46,7 @@ jobs:
               open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
-      - name: Add boost and crosshair
+      - name: Add boost, crosshair and secondary fire
         shell: bash
         run: |
           python - <<'PYEOF'
@@ -64,16 +64,16 @@ jobs:
               open(p, "wb").write(s.encode("latin1"))
 
           patch("TankGame.h", [
-              ("control count",   r"#define NumControls 21", "#define NumControls 22", 1),
-              ("control id",      r"CEID_CamReset(\s*\};)", r"CEID_CamReset, CEID_Boost\1", 1),
-              ("input state",     r"\bint SpaceBar;", "int SpaceBar, Boost;", 1),
+              ("control count",   r"#define NumControls 21", "#define NumControls 23", 1),
+              ("control id",      r"CEID_CamReset(\s*\};)", r"CEID_CamReset, CEID_Boost, CEID_Fire2\1", 1),
+              ("input state",     r"\bint SpaceBar;", "int SpaceBar, Boost, Fire2;", 1),
           ])
 
           patch("EntityTank.h", [
-              ("attribute id",    r"(#define ATT_FIRE[^\r\n]*)(\r?\n)", r"\1\2#define ATT_BOOST\t\t0x7a940505\2", 1),
+              ("attribute id",    r"(#define ATT_FIRE[^\r\n]*)(\r?\n)", r"\1\2#define ATT_BOOST\t\t0x7a940505\2#define ATT_FIRE2\t\t0x7a940506\2", 1),
               ("type field",      r"float type_maxspeed, type_accelspeed, type_turretspeed, crudforce;",
                                   "float type_maxspeed, type_accelspeed, type_turretspeed, crudforce, type_boostscale;", 1),
-              ("tank field",      r"\bint Fire, TankMode;", "int Fire, TankMode, boost;", 1),
+              ("tank field",      r"\bint Fire, TankMode;", "int Fire, Fire2, TankMode, boost;", 1),
           ])
 
           patch("EntityRacetank.cpp", [
@@ -81,7 +81,11 @@ jobs:
               ("type parse",      r'(if\(cfg->FindKey\("accelspeed"\)\) cfg->GetFloatVal\(&type_accelspeed\);)',
                                   r'\1 if(cfg->FindKey("boostscale")) cfg->GetFloatVal(&type_boostscale);', 1),
               ("SetInt",          r"(if\(type == ATT_FIRE\)\{ Fire = attr; return true; \})",
-                                  r"\1 if(type == ATT_BOOST){ boost = attr; return true; }", 1),
+                                  r"\1 if(type == ATT_BOOST){ boost = attr; return true; } if(type == ATT_FIRE2){ Fire2 = attr; return true; }", 1),
+              ("pickup uses fire 2", r"weapone->SetInt\(ATT_FIRE, Fire\);", "weapone->SetInt(ATT_FIRE, Fire2);", 1),
+              ("cannon fires with a pickup", r"&& Fire && !weaponentity && turretattached", "&& Fire && turretattached", 1),
+              ("reload text follows the cannon", r"(int EntityRacetank::ReadyToFire\(\)\s*\{\s*EntityRacetankType \*TP = \(EntityRacetankType\*\)TypePtr;\s*)if\(weaponentity\)", r"\1if(false)", 1),
+              ("death reset", r"^(\t\tFire = 0;)", r"\1 Fire2 = 0;", 1),
               ("speed",           r"vh\.Config\(1, accelspeed \* \(health \* 0\.01f \+ 0\.99f\), maxspeed \* \(health \* 0\.5f \+ 0\.5f\) \* \(skill \* 0\.5f \+ 0\.5f\) \* flag_speedscale\);",
                                   "{ float boostmul = (boost && TP->type_boostscale > 0.0f) ? TP->type_boostscale : 1.0f; "
                                   "vh.Config(1, accelspeed * boostmul * (health * 0.01f + 0.99f), "
@@ -90,18 +94,23 @@ jobs:
           # constructor init: only the first "Fire = 0;" (the constructor); the later one is the death reset
           p = D + "EntityRacetank.cpp"
           s = open(p, "rb").read().decode("latin1")
-          s, c = re.subn(r"^(\t+)Fire = 0;", r"\1Fire = 0; boost = 0;", s, count=1, flags=re.M)
+          s, c = re.subn(r"^(\t+)Fire = 0;", r"\1Fire = 0; boost = 0; Fire2 = 0;", s, count=1, flags=re.M)
           if c != 1: sys.exit("PATCH FAILED: tank constructor init")
           open(p, "wb").write(s.encode("latin1")); print("ok: EntityRacetank.cpp - constructor init")
 
           patch("TankGame.cpp", [
-              ("input init",      r"^(\s*)SpaceBar = 0;", r"\1SpaceBar = 0; Boost = 0;", 1),
-              ("default key",     r"(Controls\[20\]\.Set\([^;]*\);)", r'\1 Controls[21].Set("Boost", "LSHIFT", "", "", CEID_Boost);', 1),
+              ("input init",      r"^(\s*)SpaceBar = 0;", r"\1SpaceBar = 0; Boost = 0; Fire2 = 0;", 1),
+              ("default key",     r"(Controls\[20\]\.Set\([^;]*\);)", r'\1 Controls[21].Set("Boost", "LSHIFT", "", "", CEID_Boost); Controls[22].Set("Secondary Fire", "LCTRL", "X", "Joy 2", CEID_Fire2);', 1),
               ("key down",        r"(case CEID_Fire : if\(CurrentMenu == MP_None\) InputState\.SpaceBar = 1; break;)",
-                                  r"\1 case CEID_Boost : if(CurrentMenu == MP_None) InputState.Boost = 1; break;", 1),
+                                  r"\1 case CEID_Boost : if(CurrentMenu == MP_None) InputState.Boost = 1; break; case CEID_Fire2 : if(CurrentMenu == MP_None) InputState.Fire2 = 1; break;", 1),
               ("key up",          r"(case CEID_Fire : InputState\.SpaceBar = 0; break;)",
-                                  r"\1 case CEID_Boost : InputState.Boost = 0; break;", 1),
-              ("send to tank",    r"(PlayerEnt->SetInt\(ATT_FIRE, Fire\);)", r"\1 PlayerEnt->SetInt(ATT_BOOST, InputState.Boost);", 1),
+                                  r"\1 case CEID_Boost : InputState.Boost = 0; break; case CEID_Fire2 : InputState.Fire2 = 0; break;", 1),
+              ("send to tank",    r"(PlayerEnt->SetInt\(ATT_FIRE, Fire\);)", r"\1 PlayerEnt->SetInt(ATT_BOOST, InputState.Boost); PlayerEnt->SetInt(ATT_FIRE2, Fire2);", 1),
+              ("local fire 2",    r"(\bint\s+Fire = 0;)", r"\1 int Fire2 = 0;", 1),
+              ("read fire 2 key", r"(if\(InputState\.SpaceBar\)\s*Fire = 1;)", r"\1 if(InputState.Fire2) Fire2 = 1;", 1),
+          ])
+          patch("TankAI.cpp", [
+              ("AI fires the pickup too", r"(ThisTank->Fire = CheckFire\(\);)", r"\1 ThisTank->Fire2 = ThisTank->Fire;", 1),
           ])
           # crosshair: a "+" in the middle of the screen, drawn like the other HUD text
           p = D + "TankGame.cpp"
