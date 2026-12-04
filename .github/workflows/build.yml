@@ -106,7 +106,7 @@ jobs:
 
           patch("TankGame.cpp", [
               ("input init",      r"^(\s*)SpaceBar = 0;", r"\1SpaceBar = 0; Boost = 0; Fire2 = 0;", 1),
-              ("default key",     r"(Controls\[20\]\.Set\([^;]*\);)", r'\1 Controls[21].Set("Boost", "LSHIFT", "", "", CEID_Boost); Controls[22].Set("Secondary Fire", "LCTRL", "X", "Joy 2", CEID_Fire2);', 1),
+              ("default key",     r"(Controls\[20\]\.Set\([^;]*\);)", r'\1 Controls[21].Set("Boost", "LSHIFT", "", "Joy 6", CEID_Boost); Controls[22].Set("Secondary Fire", "LCTRL", "X", "Joy 2", CEID_Fire2);', 1),
               ("key down",        r"(case CEID_Fire : if\(CurrentMenu == MP_None\) InputState\.SpaceBar = 1; break;)",
                                   r"\1 case CEID_Boost : if(CurrentMenu == MP_None) InputState.Boost = 1; break; case CEID_Fire2 : if(CurrentMenu == MP_None) InputState.Fire2 = 1; break;", 1),
               ("key up",          r"(case CEID_Fire : InputState\.SpaceBar = 0; break;)",
@@ -136,6 +136,481 @@ jobs:
           s = s[:i] + cross + s[i:]
           open(p, "wb").write(s.encode("latin1")); print("ok: TankGame.cpp - crosshair")
           PYEOF
+
+      - name: Add XInput gamepad support
+        shell: bash
+        run: |
+          # Replace the joystick backend with one that talks to XInput directly (Xbox-style pads:
+          # separate triggers, proper stick dead zones, d-pad, hot-plug). DirectInput-only pads
+          # still work through the old SFML path when no XInput pad is connected.
+          cat > src/game/CJoyInput.cpp <<'CPPEOF'
+          // This file is part of Tread Marks
+          //
+          // Tread Marks is free software: you can redistribute it and/or modify
+          // it under the terms of the GNU General Public License as published by
+          // the Free Software Foundation, either version 3 of the License, or
+          // (at your option) any later version.
+          //
+          // Tread Marks is distributed in the hope that it will be useful,
+          // but WITHOUT ANY WARRANTY; without even the implied warranty of
+          // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+          // GNU General Public License for more details.
+          //
+          // You should have received a copy of the GNU General Public License
+          // along with Tread Marks.  If not, see <http://www.gnu.org/licenses/>.
+
+          // Joystick input with native XInput support on Windows.
+          //
+          // When at least one XInput (Xbox-style) pad is connected, those pads are listed and used.
+          // Otherwise the old SFML joystick path is used, so DirectInput-only pads keep working.
+          //
+          // XInput layout, chosen to match the old SFML conventions so saved settings keep working:
+          //   axis X = left stick X, Y = left stick Y (up is negative),
+          //   Z = left trigger (0..1), R = right stick X, U = right stick Y (up is negative), V = right trigger (0..1)
+          //   hat = d-pad (right and up are positive)
+          //   buttons 1..12 = A, B, X, Y, LB, RB, Back, Start, L-stick click, R-stick click, left trigger, right trigger
+          // The default axis mapping (X = tank left/right, Y = tank forward/back, R = turret) then
+          // works on an Xbox pad without any setup.
+
+          #include "CJoyInput.h"
+
+          #include <algorithm>
+          #include <cmath>
+          #include <cstring>
+
+          #include <SFML/Window.hpp>
+
+          #ifndef NOMINMAX
+          #define NOMINMAX
+          #endif
+          #include <windows.h>
+          #include <xinput.h>
+
+          // XInput 1.4 (XInput1_4.dll ships with Windows 8 and later).
+          #pragma comment(lib, "xinput.lib")
+
+          using namespace std;
+
+          namespace
+          {
+          	const int		kMaxXInputSlots		= 4;
+          	const float		kLeftDeadZone		= 7849.0f / 32767.0f;	// Microsoft's recommended values.
+          	const float		kRightDeadZone		= 8689.0f / 32767.0f;
+          	const int		kTriggerThreshold	= 30;
+          	const float		kTriggerButton		= 0.5f;		// Trigger pull that counts as a button press.
+          	const int		kXInputButtons		= 12;
+          	const unsigned long	kReconnectMs		= 1000;		// Polling a missing pad every frame can stall, so don't.
+          	const unsigned long	kSlotCacheMs		= 500;		// How long the list of connected pads is cached.
+
+          	// Connected XInput user slots, in order.  Returns how many there are.
+          	// Asking about a slot with no pad in it can be slow, and InitController runs every frame,
+          	// so the answer is cached for a short while.
+          	int GetXInputSlots(int slots[kMaxXInputSlots])
+          	{
+          		static unsigned long lastCheck = 0;
+          		static bool haveCache = false;
+          		static int cached[kMaxXInputSlots];
+          		static int cachedCount = 0;
+
+          		unsigned long now = (unsigned long)GetTickCount();
+          		if(!haveCache || (long)(now - lastCheck) >= (long)kSlotCacheMs)
+          		{
+          			cachedCount = 0;
+          			for(int i = 0; i < kMaxXInputSlots; ++i)
+          			{
+          				XINPUT_STATE st;
+          				memset(&st, 0, sizeof(st));
+          				if(XInputGetState(i, &st) == ERROR_SUCCESS)
+          					cached[cachedCount++] = i;
+          			}
+          			lastCheck = now;
+          			haveCache = true;
+          		}
+
+          		for(int i = 0; i < cachedCount; ++i)
+          			slots[i] = cached[i];
+          		return cachedCount;
+          	}
+
+          	bool UseXInput()
+          	{
+          		int slots[kMaxXInputSlots];
+          		return GetXInputSlots(slots) > 0;
+          	}
+
+          	// Controller id (0..n-1 among connected pads) -> XInput user slot, or -1.
+          	int SlotFromId(int id)
+          	{
+          		int slots[kMaxXInputSlots];
+          		int n = GetXInputSlots(slots);
+          		return (id >= 0 && id < n) ? slots[id] : -1;
+          	}
+
+          	CStr XInputName(int slot)
+          	{
+          		return "Xbox Controller " + String(slot + 1);
+          	}
+
+          	// Radial dead zone, rescaled so the output still reaches 1.0 at full deflection.
+          	void ApplyStick(SHORT sx, SHORT sy, float deadZone, float &ox, float &oy)
+          	{
+          		float fx = (float)sx / 32767.0f;
+          		float fy = (float)sy / 32767.0f;
+          		float mag = sqrtf(fx * fx + fy * fy);
+          		if(mag <= deadZone || mag <= 0.0f)
+          		{
+          			ox = oy = 0.0f;
+          			return;
+          		}
+          		float scaled = (min(mag, 1.0f) - deadZone) / (1.0f - deadZone);
+          		ox = fx / mag * scaled;
+          		oy = fy / mag * scaled;
+          	}
+
+          	float ApplyTrigger(BYTE v)
+          	{
+          		if(v <= kTriggerThreshold)
+          			return 0.0f;
+          		return (float)(v - kTriggerThreshold) / (float)(255 - kTriggerThreshold);
+          	}
+          }
+
+          CJoyInput::CJoyInput() : idJoystick(-1), m_bXInput(false), m_iXSlot(-1), m_dwNextPoll(0)
+          {
+          	memset(LastButtons, 0, sizeof(LastButtons));
+          }
+
+          CJoyInput::~CJoyInput()
+          {
+          }
+
+          CStr getJoystickName(int iId)
+          {
+          	// SFML doesn't currently support retrieving the name of a joystick, so we'll make our own.
+          	return "Joystick " + String(iId+1);
+          }
+
+          bool CJoyInput::InitController ( int iController )
+          {
+          	// Default controller is the first one.
+          	if(iController == -1)
+          		iController = 0;
+
+          	const bool bXInput = UseXInput();
+
+          	// Already set up on this device: nothing to do.  (This is called every frame.)
+          	// An XInput pad stays selected when it is unplugged, so replugging it just works.
+          	if(idJoystick != -1 && m_rController.iName == iController)
+          	{
+          		if(m_bXInput)
+          		{
+          			int slot = SlotFromId(iController);
+          			if(slot == -1 || slot == m_iXSlot)
+          				return true;
+          		}
+          		else if(!bXInput)
+          			return true;
+          	}
+
+          	// Reset by assignment: the struct holds a CStr, which memset would leave with a NULL buffer.
+          	memset(LastButtons, 0, sizeof(LastButtons));
+          	m_rController = trControllerStatus();
+          	m_bXInput = false;
+          	m_iXSlot = -1;
+          	idJoystick = -1;
+
+          	if(bXInput)
+          	{
+          		int slot = SlotFromId(iController);
+          		if(slot < 0)
+          			return false;
+
+          		m_bXInput = true;
+          		m_iXSlot = slot;
+          		m_dwNextPoll = 0;
+
+          		m_rController.iName = iController;
+          		m_rController.iAxes = 6;
+          		m_rController.iButtons = kXInputButtons;
+          		m_rController.bHasHat = true;
+          		for(int i = _XAXIS; i <= _VAXIS; ++i)
+          			m_rController.aAxes[i].bActive = true;
+          		m_rController.rDeviceID.iDevID = iController;
+          		m_rController.rDeviceID.sDevName = XInputName(slot);
+
+          		idJoystick = iController;
+          		return true;
+          	}
+
+          	if(!sf::Joystick::isConnected(iController))
+          		return false;
+
+          	m_rController.iName = iController;
+          	m_rController.iAxes = 0;
+          	for(auto it = 0; it <= sf::Joystick::AxisCount; ++it)
+          		m_rController.iAxes += sf::Joystick::hasAxis(iController, sf::Joystick::Axis(it));
+          	m_rController.iButtons = sf::Joystick::getButtonCount(iController);
+
+          	m_rController.rDeviceID.iDevID = m_rController.iName;
+          	m_rController.rDeviceID.sDevName = getJoystickName(iController);
+
+          	if(sf::Joystick::hasAxis(iController, sf::Joystick::PovX) || sf::Joystick::hasAxis(iController, sf::Joystick::PovY))
+          		m_rController.bHasHat = true;
+          	else
+          		m_rController.bHasHat = false;
+
+          	m_rController.aHatVector[0] = m_rController.aHatVector[1] = 0;
+
+          	if (m_rController.iAxes <= 0)
+          	{
+          		m_rController.iName = -2;
+          		return false;
+          	}
+
+          	if (sf::Joystick::hasAxis(iController, sf::Joystick::X))
+          		m_rController.aAxes[_XAXIS].bActive = true;
+
+          	if (sf::Joystick::hasAxis(iController, sf::Joystick::Y))
+          		m_rController.aAxes[_YAXIS].bActive = true;
+
+          	if (sf::Joystick::hasAxis(iController, sf::Joystick::Z))
+          		m_rController.aAxes[_ZAXIS].bActive = true;
+
+          	if (sf::Joystick::hasAxis(iController, sf::Joystick::R))
+          		m_rController.aAxes[_RAXIS].bActive = true;
+
+          	if (sf::Joystick::hasAxis(iController, sf::Joystick::U))
+          		m_rController.aAxes[_UAXIS].bActive = true;
+
+          	if (sf::Joystick::hasAxis(iController, sf::Joystick::V))
+          		m_rController.aAxes[_VAXIS].bActive = true;
+
+          	idJoystick = iController;
+
+          	return true;
+          }
+
+          int CJoyInput::UnInitController ( void )
+          {
+          	idJoystick = -1;
+          	m_bXInput = false;
+          	m_iXSlot = -1;
+
+          	m_rController = trControllerStatus();
+          	memset(LastButtons, 0, sizeof(LastButtons));
+
+          	return 0;
+          }
+
+          int CJoyInput::GetFirstControllerID ( void )
+          {
+          	if(GetNumberOfControllers() > 0)
+          		return 0;
+          	return -1;
+          }
+
+          bool CJoyInput::GetDeviceInfo(trDeviceID *pDevInfo, int iID )
+          {
+          	if (iID == -1)
+          	{
+          		if (idJoystick == -1) // if no controller then try to init the defalut
+          			if (!InitController()) // if it don't exist we need to bail
+          				return false;
+
+          		// copy the current controlers setup to the sruct
+          		pDevInfo->iDevID = m_rController.rDeviceID.iDevID;
+          		pDevInfo->sDevName = m_rController.rDeviceID.sDevName;
+          		return true;
+          	}
+
+          	if(UseXInput())
+          	{
+          		int slot = SlotFromId(iID);
+          		if(slot < 0)
+          			return false;
+          		pDevInfo->iDevID = iID;
+          		pDevInfo->sDevName = XInputName(slot);
+          		return true;
+          	}
+
+          	if(!sf::Joystick::isConnected(iID))
+          		return false;
+
+          	pDevInfo->iDevID = iID;
+          	pDevInfo->sDevName = getJoystickName(iID);
+
+          	return true;
+          }
+
+          int CJoyInput::GetDevIDFromInfo ( trDeviceID *pDevInfo )
+          {
+          	if (!pDevInfo)
+          		return -1;
+
+          	int slots[kMaxXInputSlots];
+          	int nX = GetXInputSlots(slots);
+          	if(nX > 0)
+          	{
+          		for(int i = 0; i < nX; ++i)
+          		{
+          			if(XInputName(slots[i]) == pDevInfo->sDevName)
+          			{
+          				pDevInfo->iDevID = i;
+          				return i;
+          			}
+          		}
+          		return -1;
+          	}
+
+          	for (int i = 0; i < sf::Joystick::Count; i ++)
+          	{
+          		if(getJoystickName(i) == pDevInfo->sDevName)
+          		{
+          			pDevInfo->iDevID = i;
+          			return i;
+          		}
+          	}
+          	return -1;
+          }
+
+          bool CJoyInput::GetControllerName ( int id, CStr* Name )
+          {
+          	if (!Name)
+          		return false;
+
+          	int count = GetNumberOfControllers();
+          	if ( count <= 0 || id >= count )
+          		return false;
+
+          	if (id == -1)
+          	{
+          		if (idJoystick == -1) // if no controller then try to init the defalut
+          			if (!InitController()) // if it don't exist we need to bail
+          				return false;
+          		// copy the name of the defalut
+          		*Name = m_rController.rDeviceID.sDevName;
+          		return true;
+          	}
+
+          	int slots[kMaxXInputSlots];
+          	if(GetXInputSlots(slots) > 0)
+          	{
+          		*Name = XInputName(slots[id]);
+          		return true;
+          	}
+
+          	*Name = getJoystickName(id);
+
+          	return true;
+          }
+
+          int CJoyInput::GetNumberOfControllers( void )
+          {
+          	int slots[kMaxXInputSlots];
+          	int nX = GetXInputSlots(slots);
+          	if(nX > 0)
+          		return nX;
+
+          	int i = 0;
+          	for(; i < sf::Joystick::Count; ++i)
+          		if(!sf::Joystick::isConnected(i))
+          			return i;
+
+          	return i;
+          }
+
+          void CJoyInput::Update(void)
+          {
+          	if(idJoystick == -1)
+          		return;
+
+          	memcpy(LastButtons, m_rController.aButtons, sizeof(LastButtons));
+
+          	if(m_bXInput)
+          	{
+          		XINPUT_STATE st;
+          		memset(&st, 0, sizeof(st));
+
+          		bool bConnected = false;
+          		unsigned long now = (unsigned long)GetTickCount();
+          		if(m_dwNextPoll == 0 || (long)(now - m_dwNextPoll) >= 0)
+          		{
+          			bConnected = (XInputGetState(m_iXSlot, &st) == ERROR_SUCCESS);
+          			// Poll a missing pad only once in a while.
+          			m_dwNextPoll = bConnected ? 0 : (now + kReconnectMs) | 1;
+          		}
+
+          		if(!bConnected)
+          		{
+          			// Unplugged (or waiting to retry): everything released and centered.
+          			for(int i = _XAXIS; i <= _VAXIS; ++i)
+          				m_rController.aAxes[i].position = 0.0f;
+          			m_rController.aHatVector[0] = m_rController.aHatVector[1] = 0.0f;
+          			memset(m_rController.aButtons, 0, sizeof(m_rController.aButtons));
+          			return;
+          		}
+
+          		const XINPUT_GAMEPAD &pad = st.Gamepad;
+
+          		float lx, ly, rx, ry;
+          		ApplyStick(pad.sThumbLX, pad.sThumbLY, kLeftDeadZone, lx, ly);
+          		ApplyStick(pad.sThumbRX, pad.sThumbRY, kRightDeadZone, rx, ry);
+          		float lt = ApplyTrigger(pad.bLeftTrigger);
+          		float rt = ApplyTrigger(pad.bRightTrigger);
+
+          		m_rController.aAxes[_XAXIS].position = lx;
+          		m_rController.aAxes[_YAXIS].position = -ly;	// SFML convention: pushing up is negative.
+          		m_rController.aAxes[_ZAXIS].position = lt;
+          		m_rController.aAxes[_RAXIS].position = rx;
+          		m_rController.aAxes[_UAXIS].position = -ry;
+          		m_rController.aAxes[_VAXIS].position = rt;
+
+          		m_rController.aHatVector[0] = (pad.wButtons & XINPUT_GAMEPAD_DPAD_RIGHT ? 1.0f : 0.0f) - (pad.wButtons & XINPUT_GAMEPAD_DPAD_LEFT ? 1.0f : 0.0f);
+          		m_rController.aHatVector[1] = (pad.wButtons & XINPUT_GAMEPAD_DPAD_UP ? 1.0f : 0.0f) - (pad.wButtons & XINPUT_GAMEPAD_DPAD_DOWN ? 1.0f : 0.0f);
+
+          		static const WORD kButtonMasks[10] = {
+          			XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y,
+          			XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER,
+          			XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START,
+          			XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB
+          		};
+          		for(int i = 0; i < 10; ++i)
+          			m_rController.aButtons[i] = (pad.wButtons & kButtonMasks[i]) != 0;
+          		m_rController.aButtons[10] = lt >= kTriggerButton;
+          		m_rController.aButtons[11] = rt >= kTriggerButton;
+          		return;
+          	}
+
+          	for(int i = _XAXIS; i <= _VAXIS; ++i)
+          	{
+          		if (m_rController.aAxes[i].bActive)
+          		{
+          			m_rController.aAxes[i].position = sf::Joystick::getAxisPosition(idJoystick, sf::Joystick::Axis(i)) / 100.0f;
+          		}
+          	}
+
+          	if (m_rController.bHasHat)
+          	{
+          		m_rController.aHatVector[0] = sf::Joystick::getAxisPosition(idJoystick, sf::Joystick::PovX) / 100.0f;
+          		m_rController.aHatVector[1] = sf::Joystick::getAxisPosition(idJoystick, sf::Joystick::PovY) / 100.0f;
+          	}
+          	else
+          		m_rController.aHatVector[0] = m_rController.aHatVector[1] = 0;
+
+          	for (int i = 0; i < m_rController.iButtons; i ++)
+          		m_rController.aButtons[i] = sf::Joystick::isButtonPressed(idJoystick, i);
+          }
+          CPPEOF
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/CJoyInput.h"
+          s = open(p, "rb").read().decode("latin1")
+          s, c = re.subn(r"\bint(\s+)idJoystick;", r"int\1idJoystick; bool m_bXInput; int m_iXSlot; unsigned long m_dwNextPoll;", s)
+          if c != 1: sys.exit("PATCH FAILED: idJoystick member not found in CJoyInput.h")
+          open(p, "wb").write(s.encode("latin1"))
+          print("ok: CJoyInput.h - XInput members")
+          PYEOF
+          grep -c "XInputGetState" src/game/CJoyInput.cpp
 
       - name: Install zlib (32-bit)
         shell: pwsh
