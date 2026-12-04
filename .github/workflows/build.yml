@@ -46,7 +46,7 @@ jobs:
               open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
-      - name: Add boost, crosshair, secondary fire and free aim
+      - name: Add boost, crosshair, secondary fire, free aim and team tanks
         shell: bash
         run: |
           python - <<'PYEOF'
@@ -122,6 +122,62 @@ jobs:
           ])
           patch("TankAI.cpp", [
               ("AI fires the pickup too", r"(ThisTank->Fire = CheckFire\(\);)", r"\1 ThisTank->Fire2 = ThisTank->Fire;", 1),
+          ])
+
+          # ---- per-team tank choice: two buttons on the game setup screen ----
+          patch("TankGUI.h", [
+              ("button ids", r"BID_TeamDamage,", "BID_TeamDamage, BID_TeamTankTeam, BID_TeamTankType,", 1),
+          ])
+          patch("TankGame.h", [
+              ("team tank settings", r"\bint TeamPlay;", "int TeamPlay; CStr TeamTank[MaxTeams]; int TeamTankSel;", 1),
+          ])
+          patch("TankGUI.cpp", [
+              ("team button clicks",
+               r"(CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage = !CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage;\s*break;)",
+               r"""\1
+          	case BID_TeamTankTeam : {
+          		CTankGame &tg = CTankGame::Get();
+          		int nt = tg.GetSettings()->NumTeams; if(nt < 1) nt = 1; if(nt > MaxTeams) nt = MaxTeams;
+          		tg.GetSettings()->TeamTankSel = (tg.GetSettings()->TeamTankSel + 1) % nt;
+          		} break;
+          	case BID_TeamTankType : {
+          		CTankGame &tg = CTankGame::Get();
+          		int ts = tg.GetSettings()->TeamTankSel; if(ts < 0 || ts >= MaxTeams) ts = 0;
+          		int cur = -1;
+          		for(int i = 0; i < tg.GetNumTankTypes(); i++) if(tg.GetTankType(i).type == tg.GetSettings()->TeamTank[ts]) { cur = i; break; }
+          		cur++;
+          		if(cur >= tg.GetNumTankTypes()) tg.GetSettings()->TeamTank[ts] = CStr(); else tg.GetSettings()->TeamTank[ts] = tg.GetTankType(cur).type;
+          		} break;""", 1),
+              ("team buttons drawn",
+               r"(CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage = CTankGame::Get\(\)\.GetMap\(iCurMap\)->TeamDamage;)",
+               r"""\1
+          	if(CTankGame::Get().GetSettings()->NumTeams > 0){
+          		CTankGame &tg = CTankGame::Get();
+          		int ts = tg.GetSettings()->TeamTankSel; if(ts < 0 || ts >= MaxTeams || ts >= tg.GetSettings()->NumTeams) ts = 0; tg.GetSettings()->TeamTankSel = ts;
+          		CStr tn("Random");
+          		for(int i = 0; i < tg.GetNumTankTypes(); i++) if(tg.GetTankType(i).type == tg.GetSettings()->TeamTank[ts]) tn = tg.GetTankType(i).title;
+          		sprintf(tempstr, "Team %d: %.12s", ts + 1, tg.GetTeam(ts).name.get());
+          		GuiEnt("guibutton", "button1", CVec3(.55, .80, 0), CVec3(.02, .04, 0), CVec3(1, 1, 1), tempstr, BID_TeamTankTeam, false, 0, 0);
+          		sprintf(tempstr, "Tank: %.14s", tn.get());
+          		GuiEnt("guibutton", "button1", CVec3(.55, .85, 0), CVec3(.02, .04, 0), CVec3(1, 1, 1), tempstr, BID_TeamTankType, false, 0, 0);
+          	}""", 1),
+          ])
+          patch("TankRacing.cpp", [
+              ("save team tanks", r'(Registry::Get\(\)\.WriteDword\("TeamDamage", CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage\);)',
+               r'\1 { char tk[32]; for(int i = 0; i < MaxTeams; i++){ sprintf(tk, "TeamTank%d", i); Registry::Get().WriteString(tk, CTankGame::Get().GetSettings()->TeamTank[i]); } }', 1),
+              ("load team tanks", r'(Registry::Get\(\)\.ReadDword\("TeamDamage", &CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage\);)',
+               r'\1 { char tk[32]; for(int i = 0; i < MaxTeams; i++){ sprintf(tk, "TeamTank%d", i); Registry::Get().ReadString(tk, &CTankGame::Get().GetSettings()->TeamTank[i]); } }', 1),
+          ])
+          AI_PRE = ('int aiTeamPre = -1; if(GameSettings.TeamPlay && !GameState.LadderMode){ if(AITankTeam) TeamIndexFromHash(AITankTeam, &aiTeamPre); else aiTeamPre = GetTeamFillSpot(); } ')
+          AI_TYPE = '(aiTeamPre >= 0 && aiTeamPre < MaxTeams && GameSettings.TeamTank[aiTeamPre].len() > 0) ? GameSettings.TeamTank[aiTeamPre] : RandTankType()'
+          patch("TankGame.cpp", [
+              ("team tank init", r"^(\s*)TeamPlay = 0;", r"\1TeamPlay = 0; TeamTankSel = 0;", 1),
+              ("AI spawn A (server fill)", r"EntityBase \*ent = VW\.AddEntity\(\"racetank\", RandTankType\(\), NULL, NULL, NULL, 0, 0, 0, 0\);",
+               AI_PRE + 'EntityBase *ent = VW.AddEntity("racetank", ' + AI_TYPE + ', NULL, NULL, NULL, 0, 0, 0, 0);', 1),
+              ("AI spawn B (game start)", r"(?<!EntityBase \*)ent = VW\.AddEntity\(\"racetank\", RandTankType\(\), NULL, NULL, NULL, 0, 0, 0, 0\);",
+               AI_PRE + 'ent = VW.AddEntity("racetank", ' + AI_TYPE + ', NULL, NULL, NULL, 0, 0, 0, 0);', 1),
+              ("AI team A", r"tmpTeamID = GetTeamFillSpot\(\);", "tmpTeamID = (aiTeamPre >= 0) ? aiTeamPre : GetTeamFillSpot();", 1),
+              ("AI team B", r"Teams\[GetTeamFillSpot\(\)\]\.hash", "Teams[(aiTeamPre >= 0) ? aiTeamPre : GetTeamFillSpot()].hash", 1),
           ])
           # crosshair: a "+" in the middle of the screen, drawn like the other HUD text
           p = D + "TankGame.cpp"
