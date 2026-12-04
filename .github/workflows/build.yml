@@ -694,6 +694,21 @@ jobs:
           open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
+      - name: Fix tanks spawning upside down
+        shell: bash
+        run: |
+          # In the random (deathmatch) spawn, "Rot3 r;" is never given a roll angle (r[2]), so the
+          # tank is placed with whatever garbage was on the stack. Start it from zero instead.
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/EntityRacetank.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          s, c = re.subn(r"\bRot3 r;", "Rot3 r = {0.0f, 0.0f, 0.0f};", s)
+          if c != 1: sys.exit("PATCH FAILED: 'Rot3 r;' matched %d time(s), expected 1" % c)
+          open(p, "wb").write(s.encode("latin1"))
+          print("ok: EntityRacetank.cpp - spawn roll initialised")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
