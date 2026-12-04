@@ -617,15 +617,53 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install zlib:x86-windows
 
+      - name: Restore cached SFML and GLEW
+        id: depscache
+        uses: actions/cache/restore@v4
+        with:
+          path: deps
+          key: deps-sfml-2.4.1-glew-2.1.0-win32
+
       - name: Download SFML 2.4.1 and GLEW 2.1.0 (32-bit)
+        if: steps.depscache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory deps | Out-Null
-          Invoke-WebRequest "https://www.sfml-dev.org/files/SFML-2.4.1-windows-vc14-32-bit.zip" -OutFile sfml.zip
-          Expand-Archive sfml.zip -DestinationPath deps
-          Invoke-WebRequest "https://github.com/nigels-com/glew/releases/download/glew-2.1.0/glew-2.1.0-win32.zip" -OutFile glew.zip
-          Expand-Archive glew.zip -DestinationPath deps
+          New-Item -ItemType Directory deps -Force | Out-Null
+
+          # sfml-dev.org is sometimes slow or unreachable from the runners, so retry, then try a mirror.
+          function Get-Zip($urls, $zip, $dest) {
+            foreach ($url in $urls) {
+              for ($try = 1; $try -le 4; $try++) {
+                try {
+                  Write-Host "Downloading $url (try $try)"
+                  Invoke-WebRequest $url -OutFile $zip -TimeoutSec 120 -UserAgent "Mozilla/5.0"
+                  Expand-Archive $zip -DestinationPath $dest -Force   # also proves the zip is valid
+                  return
+                } catch {
+                  Write-Host "Failed: $($_.Exception.Message)"
+                  Remove-Item $zip -ErrorAction SilentlyContinue
+                  Start-Sleep -Seconds (10 * $try)
+                }
+              }
+            }
+            throw "Could not download $zip from any source"
+          }
+
+          Get-Zip @(
+            "https://www.sfml-dev.org/files/SFML-2.4.1-windows-vc14-32-bit.zip",
+            "https://web.archive.org/web/2023if_/https://www.sfml-dev.org/files/SFML-2.4.1-windows-vc14-32-bit.zip"
+          ) sfml.zip deps
+          Get-Zip @(
+            "https://github.com/nigels-com/glew/releases/download/glew-2.1.0/glew-2.1.0-win32.zip"
+          ) glew.zip deps
           Get-ChildItem deps
+
+      - name: Cache SFML and GLEW for next time
+        if: steps.depscache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps
+          key: deps-sfml-2.4.1-glew-2.1.0-win32
 
       - name: Configure
         shell: pwsh
