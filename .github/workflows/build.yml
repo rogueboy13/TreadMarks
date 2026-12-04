@@ -106,7 +106,7 @@ jobs:
 
           patch("TankGame.cpp", [
               ("input init",      r"^(\s*)SpaceBar = 0;", r"\1SpaceBar = 0; Boost = 0; Fire2 = 0;", 1),
-              ("default key",     r"(Controls\[20\]\.Set\([^;]*\);)", r'\1 Controls[21].Set("Boost", "LSHIFT", "", "Joy 6", CEID_Boost); Controls[22].Set("Secondary Fire", "LCTRL", "X", "Joy 2", CEID_Fire2);', 1),
+              ("default key",     r"(Controls\[20\]\.Set\([^;]*\);)", r'\1 Controls[21].Set("Boost", "LSHIFT", "", "Joy 1", CEID_Boost); Controls[22].Set("Secondary Fire", "LCTRL", "X", "Joy 11", CEID_Fire2);', 1),
               ("key down",        r"(case CEID_Fire : if\(CurrentMenu == MP_None\) InputState\.SpaceBar = 1; break;)",
                                   r"\1 case CEID_Boost : if(CurrentMenu == MP_None) InputState.Boost = 1; break; case CEID_Fire2 : if(CurrentMenu == MP_None) InputState.Fire2 = 1; break;", 1),
               ("key up",          r"(case CEID_Fire : InputState\.SpaceBar = 0; break;)",
@@ -611,6 +611,32 @@ jobs:
           print("ok: CJoyInput.h - XInput members")
           PYEOF
           grep -c "XInputGetState" src/game/CJoyInput.cpp
+
+      - name: Gamepad defaults and right-stick aim
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/TankGame.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          edits = [
+              # right stick up/down (axis U) defaults to "Camera Up / Down", which now aims the gun
+              ("default: right stick Y", r"AxisMapping\[4\] = 0;", "AxisMapping[4] = 5;"),
+              # main gun on the right trigger (was A, which is now boost)
+              ("default: fire on RT", r'("Mouse L", )"Joy 1"(, CEID_Fire\))', r'\1"Joy 12"\2'),
+              ("stick aim variable", r"(float\s+CamUD = 0\.0f;)", r"\1 float JoyAim = 0.0f;"),
+              # stick Camera Up/Down: aims the gun (the camera follows it), or tilts the camera in free look
+              ("stick aim input", r"(case 5:[^\n]*\r?\n\s*)CamUD \+= (fabsf\(JoyAxes\[i\]\) > GameSettings\.InputSettings\.DeadZone \? JoyAxes\[i\] : 0;)",
+                                  r"\1{ float jv = \2 if(InputState.FreeLook) CamUD += jv; else JoyAim += jv; }"),
+              ("stick aim apply", r"(AimPitch = MAX\(-0\.2f, MIN\(0\.5f, AimPitch\)\); \})",
+                                  r"\1 if(JoyAim != 0.0f){ AimPitch -= JoyAim * 0.8f * VW.FrameFrac(); AimPitch = MAX(-0.2f, MIN(0.5f, AimPitch)); }"),
+          ]
+          for desc, pat, rep in edits:
+              s, c = re.subn(pat, rep, s)
+              if c != 1: sys.exit("PATCH FAILED: '%s' matched %d time(s), expected 1" % (desc, c))
+              print("ok:", desc)
+          open(p, "wb").write(s.encode("latin1"))
+          PYEOF
 
       - name: Install zlib (32-bit)
         shell: pwsh
