@@ -46,7 +46,7 @@ jobs:
               open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
-      - name: Add boost, crosshair and secondary fire
+      - name: Add boost, crosshair, secondary fire and free aim
         shell: bash
         run: |
           python - <<'PYEOF'
@@ -70,9 +70,10 @@ jobs:
           ])
 
           patch("EntityTank.h", [
-              ("attribute id",    r"(#define ATT_FIRE[^\r\n]*)(\r?\n)", r"\1\2#define ATT_BOOST\t\t0x7a940505\2#define ATT_FIRE2\t\t0x7a940506\2", 1),
+              ("attribute id",    r"(#define ATT_FIRE[^\r\n]*)(\r?\n)", r"\1\2#define ATT_BOOST\t\t0x7a940505\2#define ATT_FIRE2\t\t0x7a940506\2#define ATT_AIMPITCH\t0x7a940507\2", 1),
               ("type field",      r"float type_maxspeed, type_accelspeed, type_turretspeed, crudforce;",
                                   "float type_maxspeed, type_accelspeed, type_turretspeed, crudforce, type_boostscale;", 1),
+              ("aim field",       r"\bfloat maxspeed, accelspeed, turretspeed;", "float maxspeed, accelspeed, turretspeed, aimpitch;", 1),
               ("tank field",      r"\bint Fire, TankMode;", "int Fire, Fire2, TankMode, boost;", 1),
           ])
 
@@ -85,6 +86,11 @@ jobs:
               ("pickup uses fire 2", r"weapone->SetInt\(ATT_FIRE, Fire\);", "weapone->SetInt(ATT_FIRE, Fire2);", 1),
               ("cannon fires with a pickup", r"&& Fire && !weaponentity && turretattached", "&& Fire && turretattached", 1),
               ("reload text follows the cannon", r"(int EntityRacetank::ReadyToFire\(\)\s*\{\s*EntityRacetankType \*TP = \(EntityRacetankType\*\)TypePtr;\s*)if\(weaponentity\)", r"\1if(false)", 1),
+              ("aim init",        r"turretspeed = et->type_turretspeed;", "turretspeed = et->type_turretspeed; aimpitch = 0.0f;", 1),
+              ("aim SetFloat",    r"(if\(type == ATT_TURRETSTEER\)\{ TurretSteer = CLAMP\(attr, -1\.0f, 1\.0f\); return true; \})",
+                                  r"\1 if(type == ATT_AIMPITCH){ aimpitch = CLAMP(attr, -0.5f, 0.8f); return true; }", 1),
+              ("cannon aim",      r"(Vec3MulMat3\(tv, turMat, v\);\s*AddVec3\(v, turMat\[3\], p\);\s*NormVec3\(v\);)",
+                                  r"\1 if(aimpitch != 0.0f){ float hl = sqrtf(v[0] * v[0] + v[2] * v[2]); v[1] += tanf(aimpitch) * hl; NormVec3(v); }", 1),
               ("death reset", r"^(\t\tFire = 0;)", r"\1 Fire2 = 0;", 1),
               ("speed",           r"vh\.Config\(1, accelspeed \* \(health \* 0\.01f \+ 0\.99f\), maxspeed \* \(health \* 0\.5f \+ 0\.5f\) \* \(skill \* 0\.5f \+ 0\.5f\) \* flag_speedscale\);",
                                   "{ float boostmul = (boost && TP->type_boostscale > 0.0f) ? TP->type_boostscale : 1.0f; "
@@ -105,7 +111,12 @@ jobs:
                                   r"\1 case CEID_Boost : if(CurrentMenu == MP_None) InputState.Boost = 1; break; case CEID_Fire2 : if(CurrentMenu == MP_None) InputState.Fire2 = 1; break;", 1),
               ("key up",          r"(case CEID_Fire : InputState\.SpaceBar = 0; break;)",
                                   r"\1 case CEID_Boost : InputState.Boost = 0; break; case CEID_Fire2 : InputState.Fire2 = 0; break;", 1),
-              ("send to tank",    r"(PlayerEnt->SetInt\(ATT_FIRE, Fire\);)", r"\1 PlayerEnt->SetInt(ATT_BOOST, InputState.Boost); PlayerEnt->SetInt(ATT_FIRE2, Fire2);", 1),
+              ("send to tank",    r"(PlayerEnt->SetInt\(ATT_FIRE, Fire\);)", r"\1 PlayerEnt->SetInt(ATT_BOOST, InputState.Boost); PlayerEnt->SetInt(ATT_FIRE2, Fire2); PlayerEnt->SetFloat(ATT_AIMPITCH, AimPitch);", 1),
+              ("aim variable",    r"(static float\s+CameraPitch = 0\.0f;)", r"\1 static float AimPitch = 0.0f;", 1),
+              ("aim from mouse",  r"(CamUD \+= InputState\.MouseUD;\s*\})",
+                                  r"\1 if(GameSettings.InputSettings.MouseEnabled && !InputState.FreeLook){ AimPitch -= InputState.MouseUD * 0.02f; AimPitch = MAX(-0.2f, MIN(0.5f, AimPitch)); }", 1),
+              ("camera follows aim", r"CameraPitch = MAX\(minpitch, MIN\(maxpitch, CameraPitch\)\);",
+                                  "if(!(fabsf(CamUD) > 0.005f || InputState.FreeLook)) CameraPitch += AimPitch; CameraPitch = MAX(minpitch, MIN(maxpitch, CameraPitch));", 1),
               ("local fire 2",    r"(\bint\s+Fire = 0;)", r"\1 int Fire2 = 0;", 1),
               ("read fire 2 key", r"(if\(InputState\.SpaceBar\)\s*Fire = 1;)", r"\1 if(InputState.Fire2) Fire2 = 1;", 1),
           ])
