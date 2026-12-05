@@ -1017,7 +1017,7 @@ jobs:
         shell: bash
         run: |
           # A tank .ent can list Skin1 .. Skin7 textures; a button on the tank select screen cycles them.
-          # The choice is saved with the settings and applies to your own tank (other players see the default skin).
+          # The choice is saved with the settings and applies to your own tank (bots get a random skin).
           python - <<'PYEOF'
           import re, sys
 
@@ -1063,7 +1063,7 @@ jobs:
           s = sub1(s, r"if\(type == ATT_FIRE2\)\{ Fire2 = attr; return true; \}",
                    "\\0 if(type == ATT_SKIN){ skin = attr; return true; }", "EntityRacetank.cpp - SetInt skin")
           s = sub1(s, r"(?m)^\tImageNode \*texture = TP->texture;\n",
-                   "\\0\tif(skin > 0 && skin < MAX_TANK_SKINS && TP->skintex[skin]) texture = TP->skintex[skin];\n", "EntityRacetank.cpp - use skin")
+                   "\\0\tif(skin < 0) skin = (TP->numskins > 1) ? (int)(TMrandom() % TP->numskins) : 0;\t//-1 = pick a random skin once (bots).\n\tif(skin > 0 && skin < MAX_TANK_SKINS && TP->skintex[skin]) texture = TP->skintex[skin];\n", "EntityRacetank.cpp - use skin")
           s = sub1(s, r"\tImageNode \*wtex = T->wheeltex \? T->wheeltex : T->texture;\n",
                    "\\0\tif(skin > 0 && skin < MAX_TANK_SKINS && T->wheelskintex[skin]) wtex = T->wheelskintex[skin];\n", "EntityRacetank.cpp - wheel skin")
           s, c = re.subn(r"\(RTP->texture, ", "(dtex, ", s)
@@ -1080,6 +1080,9 @@ jobs:
           p = D + "TankGame.cpp"; s, crlf = load(p)
           s = sub1(s, r"TeamPlay = 0; TeamTankSel = 0;", "\\0 TankSkin = 0;", "TankGame.cpp - TankSkin init")
           s = sub1(s, r"(?m)^(\t+)PlayerEnt->SetFloat\(ATT_ACCEL, MUD\);\n", "\\1PlayerEnt->SetInt(ATT_SKIN, GameSettings.TankSkin);\n\\0", "TankGame.cpp - send skin to the local tank")
+          s, c = re.subn(r'(ent = VW\.AddEntity\("racetank", \(aiTeamPre[^;]*?, NULL, NULL, NULL, 0, 0, 0, 0\);)', r'\1 if(ent) ent->SetInt(ATT_SKIN, -1);', s)
+          if c != 2: sys.exit("PATCH FAILED: bot spawn lines matched %d time(s), expected 2" % c)
+          print("ok: TankGame.cpp - bots get a random skin")
           save(p, s, crlf)
           p = D + "TankRacing.cpp"; s, crlf = load(p)
           s = sub1(s, r'Registry::Get\(\)\.WriteDword\("TeamDamage", CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage\);',
