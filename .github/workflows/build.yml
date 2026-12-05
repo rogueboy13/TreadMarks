@@ -780,7 +780,7 @@ jobs:
               open(p, "wb").write(s.encode("latin1"))
 
           def sub1(s, pattern, repl, what, flags=0):
-              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s, flags=flags)
+              s, c = re.subn(pattern, lambda m: repl.replace("\\1", m.group(1) if m.re.groups else "").replace("\\0", m.group(0)), s, flags=flags)
               if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
               print("ok:", what)
               return s
