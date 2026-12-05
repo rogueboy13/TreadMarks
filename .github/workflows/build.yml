@@ -1327,11 +1327,12 @@ jobs:
           print("all ammo patches applied")
           PYEOF
 
-      - name: Fixed-gun tanks (no turret rotation; aim by driving)
+      - name: Fixed-gun tanks (hull-fixed cannon, double damage, turret weapon still turns)
         shell: bash
         run: |
-          # A tank .ent with FixedGun = 1 keeps its gun fixed to the hull. The mouse / right stick turn only the
-          # camera, and bots turn the whole tank to face their target before firing.
+          # FixedGun = 1 in a tank .ent: the cannon stays fixed to the hull and you aim by driving (the mouse turns the
+          # camera). The turret and its slot 0/1 weapons still turn, with the mouse, while the slot 1 weapon is selected.
+          # Bots turn the whole tank to face their target. Shells do DamageScale times damage (default 2 for fixed guns).
           python - <<'PYEOF'
           import re, sys
 
@@ -1362,12 +1363,23 @@ jobs:
           s = sub1(s, r'if\(cfg->FindKey\("ammomax"\)\) cfg->GetIntVal\(&type_ammomax\);',
                    '\\0 if(cfg->FindKey("fixedgun")) cfg->GetIntVal(&type_fixedgun);', "EntityRacetank.cpp - FixedGun key")
           s = sub1(s, r"\t\t\* std::min\(std::max\(health - 0\.2f, 0\.1f\) \* 2\.5f, 1\.0f\);[^\n]*\n",
-                   "\\0\tif(TP->type_fixedgun){ TurretSteer = 0.0f; TurretSteerVel = 0.0f; turRot[1] = 0.0f; }\t//Fixed gun: the turret never turns.\n",
+                   "\\0\tif(TP->type_fixedgun && !(activeslot == 1 && weaponslot[1])){ TurretSteer = 0.0f; TurretSteerVel = 0.0f; turRot[1] = 0.0f; }\t//Fixed gun: the turret only turns while the turret weapon (slot 1) is selected.\n",
                    "EntityRacetank.cpp - no turret steering")
-          s = sub1(s, r"\t//Turret blow-off\.\n", "\tif(TP->type_fixedgun) turRot[1] = 0.0f;\n\\0", "EntityRacetank.cpp - keep the gun straight")
-          s = sub1(s, r"if\(type == ATT_AMMO\) return ammo;", "\\0 if(type == ATT_FIXEDGUN) return ((EntityRacetankType*)TypePtr)->type_fixedgun;", "EntityRacetank.cpp - fixed gun query")
-          s = sub1(s, r"(\t\tRot3ToMat3\(turRot, tmpMat\);\n\t\tif\(RTP->mesh\) CopyVec3\(RTP->mesh->Offset, tmpMat\[3\]\);)",
-                   "\t\tif(RTP->type_fixedgun) turRot[1] = 0.0f;\n\\0", "EntityRacetank.cpp - menu preview keeps the gun straight")
+          s = sub1(s, r"\t//Turret blow-off\.\n", "\tif(TP->type_fixedgun && !(activeslot == 1 && weaponslot[1])) turRot[1] = 0.0f;\n\\0", "EntityRacetank.cpp - keep the turret straight")
+          s = sub1(s, r"if\(type == ATT_AMMO\) return ammo;", "\\0 if(type == ATT_FIXEDGUN) return (((EntityRacetankType*)TypePtr)->type_fixedgun && !(activeslot == 1 && weaponslot[1])) ? 1 : 0;\t//1 = mouse turns the camera, not the turret.", "EntityRacetank.cpp - fixed gun query")
+          FIXMAT = ("Mat43 fixMat; { Mat43 fz; Rot3 z0 = {0.0f, 0.0f, 0.0f}; Rot3ToMat3(z0, fz); "
+                    "if(%s->mesh) CopyVec3(%s->mesh->Offset, fz[3]); else ClearVec3(fz[3]); Mat43MulMat43(fz, tankMat, fixMat); }")
+          s = sub1(s, r"(?m)^\t\tfloat turretfade = fade;\n", "\t\t" + FIXMAT % ("RTP", "RTP") + "\n\\0", "EntityRacetank.cpp - hull matrix (menu preview)")
+          s = sub1(s, r"gunmeshobj\.Configure\(dtex, RTP->gunmesh, turMat, turMat\[3\],",
+                   "gunmeshobj.Configure(dtex, RTP->gunmesh, (RTP->type_fixedgun ? fixMat : turMat), (RTP->type_fixedgun ? fixMat : turMat)[3],", "EntityRacetank.cpp - preview gun on the hull")
+          s = sub1(s, r"(?m)^\tfloat turretfade = fade;\n", "\t" + FIXMAT % ("TP", "TP") + "\n\\0", "EntityRacetank.cpp - hull matrix")
+          s = sub1(s, r"Vec3MulMat3\(tv, turMat, v\);\s*AddVec3\(v, turMat\[3\], p\);",
+                   "Vec3MulMat3(tv, (TP->type_fixedgun ? fixMat : turMat), v); AddVec3(v, (TP->type_fixedgun ? fixMat : turMat)[3], p);", "EntityRacetank.cpp - the cannon fires along the hull")
+          s, c = re.subn(r"\? gunMat : turMat\)", "? gunMat : (TP->type_fixedgun ? fixMat : turMat))", s)
+          if c != 2: sys.exit("PATCH FAILED: gun matrix uses: %d" % c)
+          print("ok: EntityRacetank.cpp - the gun is drawn on the hull")
+
+          # ---- damage scale: fixed-gun tanks hit twice as hard (DamageScale in the .ent overrides)
           save(p, s, crlf)
 
           p = D + "TankGame.cpp"; s, crlf = load(p)
@@ -1396,6 +1408,23 @@ jobs:
           \t\t}
           \t}
           """, "TankAI.cpp - bots turn the whole tank to aim")
+          save(p, s, crlf)
+          # ---- damage scale: a fixed-gun tank's shells hit twice as hard (DamageScale in the .ent overrides)
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"(#define ATT_AIMPITCH[^\n]*\n)", "\\0#define ATT_DAMAGESCALE\t0x7a940515\n", "EntityTank.h - ATT_DAMAGESCALE")
+          s = sub1(s, r"\tint type_fixedgun;[^\n]*\n", "\\0\tfloat type_damagescale;\t//Multiplies the damage of this tank's main gun shells.\n", "EntityTank.h - damage scale member")
+          s = sub1(s, r"\tfloat damage;\n\tint lastsmoketime;\n", "\tfloat damage;\n\tfloat damagescale;\n\tint lastsmoketime;\n", "EntityTank.h - projectile damage scale")
+          save(p, s, crlf)
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\ttype_fixedgun = 0;\n", "\\0\ttype_damagescale = 1.0f;\n", "EntityRacetank.cpp - damage scale default")
+          s = sub1(s, r'if\(cfg->FindKey\("fixedgun"\)\) cfg->GetIntVal\(&type_fixedgun\);',
+                   '\\0 type_damagescale = type_fixedgun ? 2.0f : 1.0f; if(cfg->FindKey("damagescale")) cfg->GetFloatVal(&type_damagescale);', "EntityRacetank.cpp - DamageScale key")
+          s = sub1(s, r"if\(type == ATT_TURRETHEADING\) return turRot\[1\];", "\\0 if(type == ATT_DAMAGESCALE) return ((EntityRacetankType*)TypePtr)->type_damagescale;", "EntityRacetank.cpp - damage scale query")
+          save(p, s, crlf)
+          p = D + "EntityTank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"\tdamage = TP->type_damage;\n",
+                   "\\0\tdamagescale = 1.0f;\n\t{ EntityBase *downer = VW->GetEntity(id); if(downer){ float ds = downer->QueryFloat(ATT_DAMAGESCALE); if(ds > 0.0f) damagescale = ds; } }\n", "EntityTank.cpp - projectile takes its owner's damage scale")
+          s = sub1(s, r"if\(type == ATT_DAMAGE\) return damage;", "if(type == ATT_DAMAGE) return damage * damagescale;", "EntityTank.cpp - scaled damage")
           save(p, s, crlf)
           print("all fixed-gun patches applied")
           PYEOF
