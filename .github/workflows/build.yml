@@ -1075,25 +1075,25 @@ jobs:
 
           # ---- settings, saving, input
           p = D + "TankGame.h"; s, crlf = load(p)
-          s = sub1(s, r"int TeamTankSel;", "\\0 int TankSkin;", "TankGame.h - TankSkin setting")
+          s = sub1(s, r"int TeamTankSel;", "\\0 int TankSkin; int TeamSkin[MaxTeams];", "TankGame.h - TankSkin settings")
           save(p, s, crlf)
           p = D + "TankGame.cpp"; s, crlf = load(p)
-          s = sub1(s, r"TeamPlay = 0; TeamTankSel = 0;", "\\0 TankSkin = 0;", "TankGame.cpp - TankSkin init")
+          s = sub1(s, r"TeamPlay = 0; TeamTankSel = 0;", "\\0 TankSkin = 0; for(int i = 0; i < MaxTeams; i++) TeamSkin[i] = -1;", "TankGame.cpp - TankSkin init")
           s = sub1(s, r"(?m)^(\t+)PlayerEnt->SetFloat\(ATT_ACCEL, MUD\);\n", "\\1PlayerEnt->SetInt(ATT_SKIN, GameSettings.TankSkin);\n\\0", "TankGame.cpp - send skin to the local tank")
-          s, c = re.subn(r'(ent = VW\.AddEntity\("racetank", \(aiTeamPre[^;]*?, NULL, NULL, NULL, 0, 0, 0, 0\);)', r'\1 if(ent) ent->SetInt(ATT_SKIN, -1);', s)
+          s, c = re.subn(r'(ent = VW\.AddEntity\("racetank", \(aiTeamPre[^;]*?, NULL, NULL, NULL, 0, 0, 0, 0\);)', r'\1 if(ent) ent->SetInt(ATT_SKIN, (aiTeamPre >= 0 && aiTeamPre < MaxTeams) ? GameSettings.TeamSkin[aiTeamPre] : -1);', s)
           if c != 2: sys.exit("PATCH FAILED: bot spawn lines matched %d time(s), expected 2" % c)
           print("ok: TankGame.cpp - bots get a random skin")
           save(p, s, crlf)
           p = D + "TankRacing.cpp"; s, crlf = load(p)
           s = sub1(s, r'Registry::Get\(\)\.WriteDword\("TeamDamage", CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage\);',
-                   '\\0 Registry::Get().WriteDword("TankSkin", CTankGame::Get().GetSettings()->TankSkin);', "TankRacing.cpp - save skin")
+                   '\\0 Registry::Get().WriteDword("TankSkin", CTankGame::Get().GetSettings()->TankSkin); { char tk[32]; for(int i = 0; i < MaxTeams; i++){ sprintf(tk, "TeamSkin%d", i); Registry::Get().WriteDword(tk, CTankGame::Get().GetSettings()->TeamSkin[i] + 1); } }', "TankRacing.cpp - save skin")
           s = sub1(s, r'Registry::Get\(\)\.ReadDword\("TeamDamage", &CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage\);',
-                   '\\0 Registry::Get().ReadDword("TankSkin", &CTankGame::Get().GetSettings()->TankSkin);', "TankRacing.cpp - load skin")
+                   '\\0 Registry::Get().ReadDword("TankSkin", &CTankGame::Get().GetSettings()->TankSkin); { char tk[32]; int v; for(int i = 0; i < MaxTeams; i++){ sprintf(tk, "TeamSkin%d", i); v = 0; Registry::Get().ReadDword(tk, &v); CTankGame::Get().GetSettings()->TeamSkin[i] = v - 1; } }', "TankRacing.cpp - load skin")
           save(p, s, crlf)
 
           # ---- menu
           p = D + "TankGUI.h"; s, crlf = load(p)
-          s = sub1(s, r"BID_TeamTankType,", "\\0 BID_TankSkin,", "TankGUI.h - button id")
+          s = sub1(s, r"BID_TeamTankType,", "\\0 BID_TankSkin, BID_TeamTankSkin,", "TankGUI.h - button id")
           save(p, s, crlf)
           p = D + "TankGUI.cpp"; s, crlf = load(p)
           s = sub1(s, r"(CTankGame::Get\(\)\.GetSettings\(\)->TankType = CTankGame::Get\(\)\.GetTankType\(i\)\.type;)",
@@ -1110,15 +1110,63 @@ jobs:
           s = sub1(s, r"\tGuiEnt\(\"guibutton\", \"title1\", CVec3\(\.55, \.14, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\),\s*Text\.Get\(TEXT_TANKINSIGNIA\), BID_None\);\n", """\t{
           \t\tEntityTypeBase *sket = CTankGame::Get().GetVW()->FindEntityType("racetank", CTankGame::Get().GetSettings()->TankType);
           \t\tint skn = sket ? sket->InterrogateInt("numskins") : 1;
-          \t\tif(skn > 1){
-          \t\t\tchar skinstr[40];
-          \t\t\tint cur = CTankGame::Get().GetSettings()->TankSkin;
-          \t\t\tif(cur < 0 || cur >= skn){ cur = 0; CTankGame::Get().GetSettings()->TankSkin = 0; }
-          \t\t\tsprintf(skinstr, "Skin: %d / %d", cur + 1, skn);
-          \t\t\tGuiEnt("guibutton", "button1", CVec3(.05, .64, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1), skinstr, BID_TankSkin, false, 0, 0);
-          \t\t}
+          \t\tchar skinstr[40];
+          \t\tint cur = CTankGame::Get().GetSettings()->TankSkin;
+          \t\tif(cur < 0 || cur >= skn){ cur = 0; CTankGame::Get().GetSettings()->TankSkin = 0; }
+          \t\tif(skn > 1) sprintf(skinstr, "Skin: %d / %d", cur + 1, skn); else sprintf(skinstr, "Skin: Default");
+          \t\tGuiEnt("guibutton", "button1", CVec3(.05, .64, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1), skinstr, BID_TankSkin, false, 0, 0);
           \t}
           \\0""", "TankGUI.cpp - skin button")
+          save(p, s, crlf)
+          # ---- menu slots: GuiEnt reuses the entity in each slot without moving it, so a button that only
+          # ---- sometimes exists must always take its slot, or every button after it lands in the wrong place.
+          p = D + "TankGUI.cpp"; s, crlf = load(p)
+          s = sub1(s, r"int Activated\(EntityBase \*\*e = NULL\)\{",
+                   """//Leave n slots empty (and remove what they held), so conditional buttons don't shift the ones after them.
+          void GuiSkipSlots(int n){
+          \tfor(int k = 0; k < n; k++){
+          \t\tEntityBase *e = CTankGame::Get().GetVW()->GetEntity(GUISlot[NextSlot].gid);
+          \t\tif(e){
+          \t\t\tif(!e->SetInt(ATT_CMD_NICEREMOVE, 1)) e->Remove();
+          \t\t}
+          \t\tGUISlot[NextSlot].gid = 0;
+          \t\tGUISlot[NextSlot].button = BID_None;
+          \t\tNextSlot = std::min(NextSlot + 1, MAX_SLOTS - 1);
+          \t}
+          }
+          \\0""", "TankGUI.cpp - GuiSkipSlots helper")
+          s = sub1(s, r"\tif\(CTankGame::Get\(\)\.GetSettings\(\)->NumTeams > 0\)\{\n\t\tCTankGame &tg = CTankGame::Get\(\);\n[\s\S]*?BID_TeamTankType, false, 0, 0\);\n\t\}\n",
+          """\t{
+          \t\tCTankGame &tg = CTankGame::Get();
+          \t\tif(tg.GetSettings()->NumTeams > 0){
+          \t\t\tint ts = tg.GetSettings()->TeamTankSel; if(ts < 0 || ts >= MaxTeams || ts >= tg.GetSettings()->NumTeams) ts = 0; tg.GetSettings()->TeamTankSel = ts;
+          \t\t\tCStr tn("Random");
+          \t\t\tfor(int i = 0; i < tg.GetNumTankTypes(); i++) if(tg.GetTankType(i).type == tg.GetSettings()->TeamTank[ts]) tn = tg.GetTankType(i).title;
+          \t\t\tEntityTypeBase *tet = (tg.GetSettings()->TeamTank[ts].len() > 0) ? tg.GetVW()->FindEntityType("racetank", tg.GetSettings()->TeamTank[ts]) : NULL;
+          \t\t\tint nsk = tet ? tet->InterrogateInt("numskins") : 1;
+          \t\t\tif(tg.GetSettings()->TeamSkin[ts] >= nsk) tg.GetSettings()->TeamSkin[ts] = -1;
+          \t\t\tsprintf(tempstr, "Team %d: %.12s", ts + 1, tg.GetTeam(ts).name.get());
+          \t\t\tGuiEnt("guibutton", "button1", CVec3(.55, .80, 0), CVec3(.02, .04, 0), CVec3(1, 1, 1), tempstr, BID_TeamTankTeam, false, 0, 0);
+          \t\t\tsprintf(tempstr, "Tank: %.8s", tn.get());
+          \t\t\tGuiEnt("guibutton", "button1", CVec3(.55, .85, 0), CVec3(.02, .04, 0), CVec3(1, 1, 1), tempstr, BID_TeamTankType, false, 0, 0);
+          \t\t\tif(tg.GetSettings()->TeamSkin[ts] < 0) sprintf(tempstr, "Skin: Rnd"); else sprintf(tempstr, "Skin %d", tg.GetSettings()->TeamSkin[ts] + 1);
+          \t\t\tGuiEnt("guibutton", "button1", CVec3(.84, .85, 0), CVec3(.02, .04, 0), CVec3(1, 1, 1), tempstr, BID_TeamTankSkin, false, 0, 0);
+          \t\t}else{
+          \t\t\tGuiSkipSlots(3);
+          \t\t}
+          \t}
+          """, "TankGUI.cpp - team buttons keep their slots, plus team skin button")
+          s = sub1(s, r"(else tg\.GetSettings\(\)->TeamTank\[ts\] = tg\.GetTankType\(cur\)\.type;)", "\\1 tg.GetSettings()->TeamSkin[ts] = -1;", "TankGUI.cpp - new team tank resets its skin")
+          s = sub1(s, r"\tcase BID_TeamTankType : \{\n", """\tcase BID_TeamTankSkin : {
+          \t\tCTankGame &tg = CTankGame::Get();
+          \t\tint ts = tg.GetSettings()->TeamTankSel; if(ts < 0 || ts >= MaxTeams) ts = 0;
+          \t\tEntityTypeBase *tet = (tg.GetSettings()->TeamTank[ts].len() > 0) ? tg.GetVW()->FindEntityType("racetank", tg.GetSettings()->TeamTank[ts]) : NULL;
+          \t\tint nsk = tet ? tet->InterrogateInt("numskins") : 1;
+          \t\tint sk = tg.GetSettings()->TeamSkin[ts] + 1;\t//Random, 1, 2 ... then back to Random.
+          \t\tif(sk >= nsk || !tet) sk = -1;
+          \t\ttg.GetSettings()->TeamSkin[ts] = sk;
+          \t\t} break;
+          \\0""", "TankGUI.cpp - team skin click")
           save(p, s, crlf)
           print("all skin patches applied")
           PYEOF
