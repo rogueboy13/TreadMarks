@@ -246,6 +246,127 @@ jobs:
           open(p, "wb").write(s.encode("latin1")); print("ok: TankGame.cpp - crosshair")
           PYEOF
 
+      - name: Add weapon slots (one weapon per mount point; keys 1-3, mouse wheel, d-pad)
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import re, sys
+          D = "src/game/"
+
+          def patch(fname, edits):
+              p = D + fname
+              s = open(p, "rb").read().decode("latin1")
+              for desc, pat, rep, expect in edits:
+                  s, c = re.subn(pat, rep, s, count=0 if expect > 1 else 0, flags=re.M)
+                  if c != expect:
+                      sys.exit("PATCH FAILED in %s: '%s' matched %d time(s), expected %d" % (fname, desc, c, expect))
+                  print("ok:", fname, "-", desc)
+              open(p, "wb").write(s.encode("latin1"))
+
+          # ---- several carried weapons (one per mount point), selected with 1-3, the mouse wheel or the d-pad ----
+          SLOT_HELPER = ('static int TMSlotAtt(int b){ if(b == 1) return ATT_WEAPON_SLOT1; if(b == 2) return ATT_WEAPON_SLOT2; '
+                         'if(b == 3) return ATT_WEAPON_SLOT3; return ATT_WEAPON_ENTITY; }\n')
+          SET_WEAPON = r'''if(type == ATT_WEAPON_ENTITY){
+          		if(attr == 0){ weaponentity = 0; for(int ws = 0; ws < NUM_BOLTONS; ws++) weaponslot[ws] = 0; return true; }
+          		EntityBase *nw = VW->GetEntity(attr);
+          		int bolt = nw ? nw->QueryInt(ATT_WHICH_BOLTON) : 1;
+          		bolt = std::min(std::max(0, bolt), NUM_BOLTONS - 1);
+          		weaponslot[bolt] = attr;
+          		activeslot = bolt;	//A new pickup becomes the selected weapon.
+          		weaponentity = attr;
+          		return true;
+          	}
+          	if(type == ATT_WEAPON_SELECT){
+          		int want = -1;
+          		if(attr >= 1 && attr <= 3){
+          			if(weaponslot[attr]) want = attr;
+          		}else if(attr == 4 || attr == 5){	//4 = next, 5 = previous
+          			int step = (attr == 4) ? 1 : NUM_BOLTONS - 1;
+          			for(int k = 1; k < NUM_BOLTONS; k++){
+          				int s = (activeslot + step * k) % NUM_BOLTONS;
+          				if(weaponslot[s]){ want = s; break; }
+          			}
+          		}
+          		if(want >= 0){ activeslot = want; weaponentity = weaponslot[want]; }
+          		return true;
+          	}'''
+          BOLTON_BLOCK = r'''//Bolt-On Weapons (one per mount point; only the selected one fires).
+          	{
+          		for(int sl = 0; sl < NUM_BOLTONS; sl++){
+          			if(!weaponslot[sl]) continue;
+          			EntityBase *we = VW->GetEntity(weaponslot[sl]);
+          			if(!we){ weaponslot[sl] = 0; continue; }	//Used up or gone.
+          			Vec3 tv, tr;
+          			if(sl < NUM_TURRET_BOLTONS){
+          				Vec3MulMat43(TP->type_bolton[sl], turMat, tv);
+          				Mat3ToRot3(turMat, tr);
+          			}else{
+          				Vec3 tb;
+          				CopyVec3(TP->type_bolton[sl], tb);
+          				if(TP->mesh) AddVec3(TP->mesh->Offset, tb);
+          				Vec3MulMat43(tb, tankMat, tv);
+          				Mat3ToRot3(tankMat, tr);
+          			}
+          			if(we->QueryInt(ATT_WEAPON_STATUS) == GID){
+          				we->SetPos(tv);
+          				we->SetRot(tr);
+          				we->SetInt(ATT_FIRE, (sl == activeslot) ? Fire2 : 0);
+          			}
+          			if(!turretattached){
+          				we->SetInt(ATT_WEAPON_STATUS, 0);	//Drop it.
+          				weaponslot[sl] = 0;
+          			}
+          		}
+          		if(activeslot < 0 || activeslot >= NUM_BOLTONS || !weaponslot[activeslot]){
+          			for(int sl = 0; sl < NUM_BOLTONS; sl++) if(weaponslot[sl]){ activeslot = sl; break; }
+          		}
+          		weaponentity = weaponslot[activeslot];
+          	}
+          	//
+          	//
+          	'''
+          DPAD = ('{ static int hatprev = 0; int hs = 0; if(JoyAxes[K_MAXJOYAXES] > 0.5f) hs = 1; '
+                  'else if(JoyAxes[K_MAXJOYAXES+1] < -0.5f) hs = 2; else if(JoyAxes[K_MAXJOYAXES] < -0.5f) hs = 3; '
+                  'if(hs && hs != hatprev) InputState.WeaponSel = hs; hatprev = hs; }')
+          patch("EntityTank.h", [
+              ("select/slot ids", r"(#define ATT_AIMPITCH[^\r\n]*)(\r?\n)",
+               r"\1\2#define ATT_WEAPON_SELECT\t0x7a940509\2#define ATT_WEAPON_SLOT1\t0x7a940511\2#define ATT_WEAPON_SLOT2\t0x7a940512\2#define ATT_WEAPON_SLOT3\t0x7a940513\2", 1),
+              ("slot members", r"Vec3 gunVel, turRotD, gunRotD, turAng, gunAng; int wreck;", "Vec3 gunVel, turRotD, gunRotD, turAng, gunAng; int wreck; EntityGID weaponslot[NUM_BOLTONS]; int activeslot;", 1),
+          ])
+          patch("EntityRacetank.cpp", [
+              ("slot init",        r"IdentityMat43\(gunMat\); wreck = 0;", "IdentityMat43(gunMat); wreck = 0; weaponentity = 0; activeslot = 1; for(int ws = 0; ws < NUM_BOLTONS; ws++) weaponslot[ws] = 0;", 1),
+              ("slot-aware pickup + select", r"if\(type == ATT_WEAPON_ENTITY\)\{\s*weaponentity = attr;\s*return true;\s*\}", lambda m: SET_WEAPON, 1),
+              ("slot queries",     r"if\(type == ATT_WEAPON_ENTITY\) return weaponentity;",
+                                   "if(type == ATT_WEAPON_ENTITY) return weaponentity; if(type == ATT_WEAPON_SLOT1) return weaponslot[1]; if(type == ATT_WEAPON_SLOT2) return weaponslot[2]; if(type == ATT_WEAPON_SLOT3) return weaponslot[3];", 1),
+              ("per-slot weapon loop", r"//Bolt-On Weapons\.[\s\S]*?(?=//Do weapon fire, now that turret matrix is made)", lambda m: BOLTON_BLOCK, 1),
+              ("respawn clears slots", r"^(\t+)weaponentity = 0;", r"\1weaponentity = 0; for(int ws = 0; ws < NUM_BOLTONS; ws++) weaponslot[ws] = 0; activeslot = 1;", 1),
+          ])
+          patch("EntityTank.cpp", [
+              ("slot helper",      r"bool EntityWeapon::CollisionWith\(EntityBase \*collider, Vec3 colpnt\)\{", lambda m: SLOT_HELPER + m.group(0), 1),
+              ("pickup needs a free slot", r"\(collider->QueryInt\(ATT_WEAPON_ENTITY\) == 0 \|\| collider->QueryInt\(ATT_WEAPON_ENTITY\) == GID\)",
+                                   "(collider->QueryInt(TMSlotAtt(QueryInt(ATT_WHICH_BOLTON))) == 0 || collider->QueryInt(TMSlotAtt(QueryInt(ATT_WHICH_BOLTON))) == GID)", 1),
+              ("ammo refills all weapons", r"EntityBase \*w = VW->GetEntity\(collider->QueryInt\(ATT_WEAPON_ENTITY\)\);\s*if\(w\)\{\s*w->SetInt\(ATT_WEAPON_AMMO, w->QueryInt\(ATT_WEAPON_AMMO\) \+\s*\(\(float\)w->QueryInt\(ATT_WEAPON_FULLAMMO\) \* TP->type_boltonammoadd \+ 0\.5f\)\);\s*\}",
+                                   "for(int sl = 1; sl <= 3; sl++){ EntityBase *w = VW->GetEntity(collider->QueryInt(TMSlotAtt(sl))); if(w){ w->SetInt(ATT_WEAPON_AMMO, w->QueryInt(ATT_WEAPON_AMMO) + ((float)w->QueryInt(ATT_WEAPON_FULLAMMO) * TP->type_boltonammoadd + 0.5f)); } }", 1),
+          ])
+          patch("TankGame.h", [
+              ("control count 2", r"#define NumControls 23", "#define NumControls 26", 1),
+              ("weapon ids",       r"CEID_Boost, CEID_Fire2(\s*\};)", r"CEID_Boost, CEID_Fire2, CEID_Weap1, CEID_Weap2, CEID_Weap3\1", 1),
+              ("weapon select",    r"\bint SpaceBar, Boost, Fire2;", "int SpaceBar, Boost, Fire2, WeaponSel;", 1),
+          ])
+          patch("TankGame.cpp", [
+              ("weapon select init", r"^(\s*)SpaceBar = 0; Boost = 0; Fire2 = 0;", r"\1SpaceBar = 0; Boost = 0; Fire2 = 0; WeaponSel = 0;", 1),
+              ("weapon keys",      r"(Controls\[22\]\.Set\([^;]*\);)",
+                                   r'\1 Controls[23].Set("Weapon 1", "1", "", "", CEID_Weap1); Controls[24].Set("Weapon 2", "2", "", "", CEID_Weap2); Controls[25].Set("Weapon 3", "3", "", "", CEID_Weap3);', 1),
+              ("weapon key press", r"(case CEID_Fire2 : if\(CurrentMenu == MP_None\) InputState\.Fire2 = 1; break;)",
+                                   r"\1 case CEID_Weap1 : if(CurrentMenu == MP_None) InputState.WeaponSel = 1; break; case CEID_Weap2 : if(CurrentMenu == MP_None) InputState.WeaponSel = 2; break; case CEID_Weap3 : if(CurrentMenu == MP_None) InputState.WeaponSel = 3; break;", 1),
+              ("send selection",   r"(PlayerEnt->SetFloat\(ATT_AIMPITCH, AimPitch\);)",
+                                   r"\1 if(InputState.WeaponSel){ PlayerEnt->SetInt(ATT_WEAPON_SELECT, InputState.WeaponSel); InputState.WeaponSel = 0; }", 1),
+              ("d-pad selects",    r"(JoyAxes\[K_MAXJOYAXES\+1\] = InputState\.input\.GetHatY\(\);)", lambda m: m.group(1) + " " + DPAD, 1),
+              ("mouse wheel",      r"(case sf::Event::Closed:)",
+                                   r"case sf::Event::MouseWheelScrolled: if(sfmlEvent.mouseWheelScroll.delta != 0.0f) GetInputState()->WeaponSel = (sfmlEvent.mouseWheelScroll.delta > 0.0f) ? 5 : 4; break; \1", 1),
+          ])
+          PYEOF
+
       - name: Add XInput gamepad support
         shell: bash
         run: |
@@ -1169,6 +1290,114 @@ jobs:
           \\0""", "TankGUI.cpp - team skin click")
           save(p, s, crlf)
           print("all skin patches applied")
+          PYEOF
+
+      - name: Infinite main gun ammo
+        shell: bash
+        run: |
+          # Tanks start with no ammo and need pickups. This keeps the main gun full. Put InfiniteAmmo = 0
+          # in a tank's .ent file to turn it off for that tank.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          p = "src/game/EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"\tfloat tracklocalx\[2\];\n", "\\0\tint type_infiniteammo;\t//1 = the main gun never runs out of ammo.\n", "EntityTank.h - infinite ammo flag")
+          save(p, s, crlf)
+          p = "src/game/EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\tnumwheels = 0;\n", "\\0\ttype_infiniteammo = 1;\n", "EntityRacetank.cpp - default on")
+          s = sub1(s, r'if\(cfg->FindKey\("ammomax"\)\) cfg->GetIntVal\(&type_ammomax\);',
+                   '\\0 if(cfg->FindKey("infiniteammo")) cfg->GetIntVal(&type_infiniteammo);', "EntityRacetank.cpp - InfiniteAmmo key")
+          s = sub1(s, r"\t//Do weapon fire, now that turret matrix is made so tip of gun is known\.\n",
+                   "\tif(TP->type_infiniteammo && ammo < TP->type_ammomax) ammo = TP->type_ammomax;\t//Infinite main gun.\n\\0", "EntityRacetank.cpp - refill ammo")
+          save(p, s, crlf)
+          print("all ammo patches applied")
+          PYEOF
+
+      - name: Fixed-gun tanks (no turret rotation; aim by driving)
+        shell: bash
+        run: |
+          # A tank .ent with FixedGun = 1 keeps its gun fixed to the hull. The mouse / right stick turn only the
+          # camera, and bots turn the whole tank to face their target before firing.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+          IS_FIXED = "(PlayerEnt && PlayerEnt->QueryInt(ATT_FIXEDGUN))"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"(#define ATT_AIMPITCH[^\n]*\n)", "\\0#define ATT_FIXEDGUN\t0x7a940514\n", "EntityTank.h - ATT_FIXEDGUN")
+          s = sub1(s, r"\tfloat tracklocalx\[2\];\n", "\\0\tint type_fixedgun;\t//1 = the gun is fixed to the hull (no turret rotation); aim by driving.\n", "EntityTank.h - fixed gun flag")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\tnumwheels = 0;\n", "\\0\ttype_fixedgun = 0;\n", "EntityRacetank.cpp - default off")
+          s = sub1(s, r'if\(cfg->FindKey\("ammomax"\)\) cfg->GetIntVal\(&type_ammomax\);',
+                   '\\0 if(cfg->FindKey("fixedgun")) cfg->GetIntVal(&type_fixedgun);', "EntityRacetank.cpp - FixedGun key")
+          s = sub1(s, r"\t\t\* std::min\(std::max\(health - 0\.2f, 0\.1f\) \* 2\.5f, 1\.0f\);[^\n]*\n",
+                   "\\0\tif(TP->type_fixedgun){ TurretSteer = 0.0f; TurretSteerVel = 0.0f; turRot[1] = 0.0f; }\t//Fixed gun: the turret never turns.\n",
+                   "EntityRacetank.cpp - no turret steering")
+          s = sub1(s, r"\t//Turret blow-off\.\n", "\tif(TP->type_fixedgun) turRot[1] = 0.0f;\n\\0", "EntityRacetank.cpp - keep the gun straight")
+          s = sub1(s, r"if\(type == ATT_AMMO\) return ammo;", "\\0 if(type == ATT_FIXEDGUN) return ((EntityRacetankType*)TypePtr)->type_fixedgun;", "EntityRacetank.cpp - fixed gun query")
+          s = sub1(s, r"(\t\tRot3ToMat3\(turRot, tmpMat\);\n\t\tif\(RTP->mesh\) CopyVec3\(RTP->mesh->Offset, tmpMat\[3\]\);)",
+                   "\t\tif(RTP->type_fixedgun) turRot[1] = 0.0f;\n\\0", "EntityRacetank.cpp - menu preview keeps the gun straight")
+          save(p, s, crlf)
+
+          p = D + "TankGame.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(\tSLR \+= \(float\)InputState\.StrafeLR;[^\n]*\n)",
+                   "\\0\tif" + IS_FIXED + "{ CamLR += SLR; SLR = 0.0f; InputState.GunTo = 0; }\t//Fixed gun: turret controls turn the camera instead.\n",
+                   "TankGame.cpp - turret controls turn the camera")
+          s, c = re.subn(r"(\n\t)else(\n\t\{\n\t\tif\(InputState\.TurretCam\) // look down the turret)",
+                         lambda m: m.group(1) + "else if(!" + IS_FIXED + ")" + m.group(2), s)
+          if c != 1: sys.exit("PATCH FAILED: camera heading reset matched %d time(s), expected 1" % c)
+          print("ok: TankGame.cpp - camera keeps its angle")
+          save(p, s, crlf)
+
+          p = D + "TankAI.cpp"; s, crlf = load(p)
+          s = sub1(s, r"\tUpdateDriving\(egod\);\n", """\tUpdateDriving(egod);
+          \tif(ThisTank->QueryInt(ATT_FIXEDGUN)){	//No turret: turn the whole tank to face the target, stop and shoot.
+          \t\tEntityBase *te = CTankGame::Get().GetVW()->GetEntity(ThisTank->targetent);
+          \t\tif(te){
+          \t\t\tVec3 ftv;
+          \t\t\tSubVec3(te->Position, ThisTank->Position, ftv);
+          \t\t\tfloat fdist = LengthVec3(ftv);
+          \t\t\tif(fdist < 70.0f && CheckLineOfSight(te)){
+          \t\t\t\tfloat fa = NormRot(atan2f(ftv[0], ftv[2]) - ThisTank->Rotation[1]);
+          \t\t\t\tThisTank->Steer = Bias(0.6f, std::min(fabsf(fa) * 2.0f, 1.0f)) * (fa < 0.0f ? -1.0f : 1.0f);
+          \t\t\t\tThisTank->Accel = ((fdist > 30.0f) ? 0.6f : 0.0f) * (1.0f - fabsf(ThisTank->Steer));
+          \t\t\t}
+          \t\t}
+          \t}
+          """, "TankAI.cpp - bots turn the whole tank to aim")
+          save(p, s, crlf)
+          print("all fixed-gun patches applied")
           PYEOF
 
       - name: Install zlib (32-bit)
