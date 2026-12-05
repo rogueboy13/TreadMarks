@@ -1578,6 +1578,46 @@ jobs:
           print("all wheel steering patches applied")
           PYEOF
 
+      - name: Swivel weapon mounts
+        shell: bash
+        run: |
+          # Tank .ent: SwivelMount = 1 -> bolton0 stays fixed to the hull, bolton1 turns in place on its own mount point.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups else ""), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"\tfloat steerangle;[^\n]*\n", "\\0\tint type_swivel;\t//1 = bolton 0 is fixed to the hull and bolton 1 turns in place on its own mount (no orbiting).\n", "EntityTank.h - swivel flag")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\tsteerangle = 30\.0f;\n", "\\0\ttype_swivel = 0;\n", "EntityRacetank.cpp - default off")
+          s = sub1(s, r'if\(cfg->FindKey\("steerangle"\)\) cfg->GetFloatVal\(&steerangle\);', '\\0 if(cfg->FindKey("swivelmount")) cfg->GetIntVal(&type_swivel);', "EntityRacetank.cpp - SwivelMount key")
+          s = sub1(s, r"Vec3MulMat43\(TP->type_bolton\[0\], turMat, tv2\);\n(\t+)e->SetPos\(tv2\);\n\t+Mat3ToRot3\(turMat, tv2\);",
+                   "Vec3MulMat43(TP->type_bolton[0], (TP->type_swivel ? fixMat : turMat), tv2);\n\\1e->SetPos(tv2);\n\\1Mat3ToRot3((TP->type_swivel ? fixMat : turMat), tv2);", "EntityRacetank.cpp - bauble on the fixed mount")
+          s = sub1(s, r"\t+Vec3MulMat43\(TP->type_bolton\[sl\], turMat, tv\);\n\t+Mat3ToRot3\(turMat, tr\);\n",
+                   "\t\t\t\t//SwivelMount: slot 0 never turns; slot 1 stays at its own mount point and only turns in place.\n"
+                   "\t\t\t\tVec3MulMat43(TP->type_bolton[sl], (TP->type_swivel ? fixMat : turMat), tv);\n"
+                   "\t\t\t\tMat3ToRot3((TP->type_swivel && sl == 0) ? fixMat : turMat, tr);\n", "EntityRacetank.cpp - weapon mounts")
+          save(p, s, crlf)
+          print("all swivel patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
