@@ -1013,6 +1013,113 @@ jobs:
           print("all gear patches applied")
           PYEOF
 
+      - name: Tank skins (picker in the tank menu)
+        shell: bash
+        run: |
+          # A tank .ent can list Skin1 .. Skin7 textures; a button on the tank select screen cycles them.
+          # The choice is saved with the settings and applies to your own tank (other players see the default skin).
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what, flags=0):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\1", m.group(1) if m.re.groups else "").replace("\\0", m.group(0)), s, flags=flags)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          # ---- EntityTank.h
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"(#define ATT_AIMPITCH[^\n]*\n)", "\\0#define ATT_SKIN\t\t0x7a940508\n", "EntityTank.h - ATT_SKIN")
+          s = sub1(s, r"#define MAX_TANK_WHEELS 32\n", "\\0#define MAX_TANK_SKINS 8\n", "EntityTank.h - skin limit")
+          s = sub1(s, r"\tfloat tracklocalx\[2\];\n", "\\0\tCStr skinfile[MAX_TANK_SKINS];\t//Skin n (1..7) replaces the main texture; skin 0 is Texture.\n\tImageNode *skintex[MAX_TANK_SKINS];\n\tint numskins;\n\tCStr wheelskinfile[MAX_TANK_SKINS];\t//Optional: wheel texture for skin n.\n\tImageNode *wheelskintex[MAX_TANK_SKINS];\n", "EntityTank.h - type skin members")
+          s = sub1(s, r"\tbool havetrack = false;\n", "\\0\tint skin = 0;\t//Chosen skin for this tank (local player only).\n", "EntityTank.h - entity skin member")
+          save(p, s, crlf)
+
+          # ---- EntityRacetank.cpp
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\tnumwheels = 0;\n", "\\0\tnumskins = 1;\n\tfor(int i = 0; i < MAX_TANK_SKINS; i++) skintex[i] = wheelskintex[i] = NULL;\n", "EntityRacetank.cpp - skin init")
+          s = sub1(s, r"\t\tif\(cfg->FindKey\(\"wheeltexture\"\)\) cfg->GetStringVal\(wheeltexfile\);\n",
+                   "\\0\t\tfor(int i = 1; i < MAX_TANK_SKINS; i++){\n\t\t\tif(cfg->FindKey(\"skin\" + String(i))){ cfg->GetStringVal(skinfile[i]); numskins = i + 1; }\n\t\t\tif(cfg->FindKey(\"wheelskin\" + String(i))) cfg->GetStringVal(wheelskinfile[i]);\n\t\t}\n",
+                   "EntityRacetank.cpp - parse Skin keys")
+          s = sub1(s, r"\t//Wheels and treads\.  The hull has been centred by now, so mesh->Offset is known\.\n",
+                   "\tfor(int i = 1; i < MAX_TANK_SKINS; i++){\n\t\tskintex[i] = (i < numskins && skinfile[i].len() > 0) ? VW->GetImage(skinfile[i], false) : NULL;\n\t\twheelskintex[i] = (wheelskinfile[i].len() > 0) ? VW->GetImage(wheelskinfile[i], false) : NULL;\n\t}\n\\0",
+                   "EntityRacetank.cpp - load skins")
+          s = sub1(s, r"\tif\(wheeltexfile\.len\(\) > 0\) fl->FileCRC\(wheeltexfile\);\n",
+                   "\\0\tfor(int i = 1; i < MAX_TANK_SKINS; i++){ if(i < numskins && skinfile[i].len() > 0) fl->FileCRC(skinfile[i]); if(wheelskinfile[i].len() > 0) fl->FileCRC(wheelskinfile[i]); }\n", "EntityRacetank.cpp - skin CRC list")
+          s = sub1(s, r"(?m)^\tfor\(int i = 0; i < MAX_TANK_WHEELS; i\+\+\) wheelmesh\[i\] = NULL;\n",
+                   "\\0\tfor(int i = 0; i < MAX_TANK_SKINS; i++) skintex[i] = wheelskintex[i] = NULL;\n", "EntityRacetank.cpp - skin unlink")
+          s = sub1(s, r"\tif\(thing && CmpLower\(thing, \"minimal rescache\"\)\)",
+                   "\tif(thing && CmpLower(thing, \"numskins\")) return numskins;\n\\0", "EntityRacetank.cpp - numskins query")
+          s = sub1(s, r"if\(type == ATT_FIRE2\)\{ Fire2 = attr; return true; \}",
+                   "\\0 if(type == ATT_SKIN){ skin = attr; return true; }", "EntityRacetank.cpp - SetInt skin")
+          s = sub1(s, r"(?m)^\tImageNode \*texture = TP->texture;\n",
+                   "\\0\tif(skin > 0 && skin < MAX_TANK_SKINS && TP->skintex[skin]) texture = TP->skintex[skin];\n", "EntityRacetank.cpp - use skin")
+          s = sub1(s, r"\tImageNode \*wtex = T->wheeltex \? T->wheeltex : T->texture;\n",
+                   "\\0\tif(skin > 0 && skin < MAX_TANK_SKINS && T->wheelskintex[skin]) wtex = T->wheelskintex[skin];\n", "EntityRacetank.cpp - wheel skin")
+          s, c = re.subn(r"\(RTP->texture, ", "(dtex, ", s)
+          if c != 3: sys.exit("PATCH FAILED: preview texture uses: %d" % c)
+          print("ok: EntityRacetank.cpp - preview uses skin texture")
+          s = sub1(s, r"\t\tint rendflags = RTP->type_rendflags;\n",
+                   "\\0\t\tImageNode *dtex = (skin > 0 && skin < MAX_TANK_SKINS && RTP->skintex[skin]) ? RTP->skintex[skin] : RTP->texture;\n", "EntityRacetank.cpp - preview texture variable")
+          save(p, s, crlf)
+
+          # ---- settings, saving, input
+          p = D + "TankGame.h"; s, crlf = load(p)
+          s = sub1(s, r"int TeamTankSel;", "\\0 int TankSkin;", "TankGame.h - TankSkin setting")
+          save(p, s, crlf)
+          p = D + "TankGame.cpp"; s, crlf = load(p)
+          s = sub1(s, r"TeamPlay = 0; TeamTankSel = 0;", "\\0 TankSkin = 0;", "TankGame.cpp - TankSkin init")
+          s = sub1(s, r"(?m)^(\t+)PlayerEnt->SetFloat\(ATT_ACCEL, MUD\);\n", "\\1PlayerEnt->SetInt(ATT_SKIN, GameSettings.TankSkin);\n\\0", "TankGame.cpp - send skin to the local tank")
+          save(p, s, crlf)
+          p = D + "TankRacing.cpp"; s, crlf = load(p)
+          s = sub1(s, r'Registry::Get\(\)\.WriteDword\("TeamDamage", CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage\);',
+                   '\\0 Registry::Get().WriteDword("TankSkin", CTankGame::Get().GetSettings()->TankSkin);', "TankRacing.cpp - save skin")
+          s = sub1(s, r'Registry::Get\(\)\.ReadDword\("TeamDamage", &CTankGame::Get\(\)\.GetSettings\(\)->TeamDamage\);',
+                   '\\0 Registry::Get().ReadDword("TankSkin", &CTankGame::Get().GetSettings()->TankSkin);', "TankRacing.cpp - load skin")
+          save(p, s, crlf)
+
+          # ---- menu
+          p = D + "TankGUI.h"; s, crlf = load(p)
+          s = sub1(s, r"BID_TeamTankType,", "\\0 BID_TankSkin,", "TankGUI.h - button id")
+          save(p, s, crlf)
+          p = D + "TankGUI.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(CTankGame::Get\(\)\.GetSettings\(\)->TankType = CTankGame::Get\(\)\.GetTankType\(i\)\.type;)",
+                   "\\0 CTankGame::Get().GetSettings()->TankSkin = 0;", "TankGUI.cpp - reset skin when the tank changes")
+          s = sub1(s, r"\tcase BID_Team :\n", """\tcase BID_TankSkin : {
+          \t\tEntityTypeBase *set = CTankGame::Get().GetVW()->FindEntityType("racetank", CTankGame::Get().GetSettings()->TankType);
+          \t\tint ns = set ? set->InterrogateInt("numskins") : 1;
+          \t\tif(ns < 1) ns = 1;
+          \t\tCTankGame::Get().GetSettings()->TankSkin = (CTankGame::Get().GetSettings()->TankSkin + 1) % ns;
+          \t\t} break;
+          \\0""", "TankGUI.cpp - skin button click")
+          s = sub1(s, r"(\t\te->SetString\(ATT_DOPPELGANG, CTankGame::Get\(\)\.GetSettings\(\)->TankType\);\n)",
+                   "\\0\t\te->SetInt(ATT_SKIN, CTankGame::Get().GetSettings()->TankSkin);\n", "TankGUI.cpp - preview skin")
+          s = sub1(s, r"\tGuiEnt\(\"guibutton\", \"title1\", CVec3\(\.55, \.14, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\),\s*Text\.Get\(TEXT_TANKINSIGNIA\), BID_None\);\n", """\t{
+          \t\tEntityTypeBase *sket = CTankGame::Get().GetVW()->FindEntityType("racetank", CTankGame::Get().GetSettings()->TankType);
+          \t\tint skn = sket ? sket->InterrogateInt("numskins") : 1;
+          \t\tif(skn > 1){
+          \t\t\tchar skinstr[40];
+          \t\t\tint cur = CTankGame::Get().GetSettings()->TankSkin;
+          \t\t\tif(cur < 0 || cur >= skn){ cur = 0; CTankGame::Get().GetSettings()->TankSkin = 0; }
+          \t\t\tsprintf(skinstr, "Skin: %d / %d", cur + 1, skn);
+          \t\t\tGuiEnt("guibutton", "button1", CVec3(.05, .64, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1), skinstr, BID_TankSkin, false, 0, 0);
+          \t\t}
+          \t}
+          \\0""", "TankGUI.cpp - skin button")
+          save(p, s, crlf)
+          print("all skin patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
