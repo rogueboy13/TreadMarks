@@ -1618,6 +1618,70 @@ jobs:
           print("all swivel patches applied")
           PYEOF
 
+      - name: Burning wrecks and ammo refill from same-type pickups
+        shell: bash
+        run: |
+          # Destroyed tanks burn for 45 s. Touching a pickup of the weapon type you already carry refills its ammo.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups else ""), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"float steerang;", "float steerang; unsigned int deathtime, wreckfiretime;", "EntityTank.h - wreck fire timers")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"steerang = 0\.0f; weaponentity = 0;", "steerang = 0.0f; deathtime = 0; wreckfiretime = 0; weaponentity = 0;", "EntityRacetank.cpp - init")
+          s = sub1(s, r"(?m)^\t//Smoke\.\n",
+           "\t//Destroyed tanks burn for a while, whatever the game mode.\n"
+           "\tif(health <= 0.0f){\n"
+           "\t\tif(deathtime == 0) deathtime = VW->Time() | 1;\n"
+           "\t\tif(!(VW->FrameFlags & THINK_NOEFFECTS) && Position[1] >= WATERHEIGHT && wreckfiretime < (unsigned int)VW->Time() && (unsigned int)VW->Time() - deathtime < 45000){\n"
+           "\t\t\twreckfiretime = VW->Time() + 60;\n"
+           "\t\t\tfor(int fi = 0; fi < 2; fi++){\n"
+           "\t\t\t\tVec3 f1 = {(((float)(TMrandom() % 1000) / 1000.0f) - 0.5f) * (vh.BndMax[0] - vh.BndMin[0]) * 0.7f, vh.BndMax[1] * 0.8f, (((float)(TMrandom() % 1000) / 1000.0f) - 0.5f) * (vh.BndMax[2] - vh.BndMin[2]) * 0.7f}, f2;\n"
+           "\t\t\t\tVec3MulMat43(f1, tankMat, f2);\n"
+           "\t\t\t\tVW->AddEntity(\"smoke\", TP->onfiretype, f2, NULL, CVec3(0.0f, 3.0f, 0.0f), 1000, NULL, 0, 0);\n"
+           "\t\t\t}\n"
+           "\t\t\tif(wreck && !turretattached) VW->AddEntity(\"smoke\", TP->onfiretype, turMat[3], NULL, CVec3(0.0f, 3.0f, 0.0f), 1000, NULL, 0, 0);\t//The blown-off turret burns too.\n"
+           "\t\t}\n"
+           "\t}else{\n\t\tdeathtime = 0;\n\t}\n\\0", "EntityRacetank.cpp - wreck fire")
+          save(p, s, crlf)
+
+          p = D + "EntityTank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(\tif\(CmpLower\(collider->TypePtr->cname, \"racetank\"\) && tank == 0\)\{[^\n]*\n)",
+           "\\1\t\t//Same weapon type already mounted: refill its ammo and use this pickup up.\n"
+           "\t\tif(VW->Net.IsClientActive() == false && collider->QueryInt(ATT_WEAPON_PICKUP_OK)){\n"
+           "\t\t\tEntityBase *cur = VW->GetEntity(collider->QueryInt(TMSlotAtt(QueryInt(ATT_WHICH_BOLTON))));\n"
+           "\t\t\tif(cur && cur != this && cur->TypePtr == TypePtr){\n"
+           "\t\t\t\tint full = cur->QueryInt(ATT_WEAPON_FULLAMMO);\n"
+           "\t\t\t\tif(cur->QueryInt(ATT_WEAPON_AMMO) < full){\t//Already full: leave the pickup lying there.\n"
+           "\t\t\t\t\tcur->SetInt(ATT_WEAPON_AMMO, full);\n"
+           "\t\t\t\t\tVW->AddEntity(\"explosphere\", TP->type_outentity, Position, NULL, NULL, 0, 0, 0, ADDENTITY_FORCENET);\n"
+           "\t\t\t\t\tRemove();\n"
+           "\t\t\t\t}\n"
+           "\t\t\t\treturn true;\n"
+           "\t\t\t}\n"
+           "\t\t}\n", "EntityTank.cpp - refill ammo from a same-type pickup")
+          save(p, s, crlf)
+          print("all wreck fire and ammo pickup patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
