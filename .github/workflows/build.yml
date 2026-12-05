@@ -46,7 +46,7 @@ jobs:
               open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
-      - name: Add boost, crosshair, secondary fire, free aim, team tanks and wrecks
+      - name: Add boost, crosshair, secondary fire, free aim and team tanks
         shell: bash
         run: |
           python - <<'PYEOF'
@@ -178,59 +178,6 @@ jobs:
                AI_PRE + 'ent = VW.AddEntity("racetank", ' + AI_TYPE + ', NULL, NULL, NULL, 0, 0, 0, 0);', 1),
               ("AI team A", r"tmpTeamID = GetTeamFillSpot\(\);", "tmpTeamID = (aiTeamPre >= 0) ? aiTeamPre : GetTeamFillSpot();", 1),
               ("AI team B", r"Teams\[GetTeamFillSpot\(\)\]\.hash", "Teams[(aiTeamPre >= 0) ? aiTeamPre : GetTeamFillSpot()].hash", 1),
-          ])
-          # ---- cinematic wreck: body stays, turret and gun fly off separately, land on the ground ----
-          HELPER = r'''// Debris physics for blown-off turret and gun: gravity, spin, bounce off the terrain, settle flat.
-          static void TMDebrisStep(Mat43 m, Vec3 vel, Vec3 rot, Vec3 ang, float radius, float t, const float *grav, VoxelWorld *vw){
-          	for(int i = 0; i < 3; i++){
-          		m[3][i] += vel[i] * t + grav[i] * t * t * 0.5f;
-          		vel[i] += grav[i] * t;
-          		rot[i] += ang[i] * t;
-          	}
-          	float ground = vw->Map.FGetI(m[3][0], -m[3][2]) + radius;
-          	if(m[3][1] <= ground){
-          		m[3][1] = ground;
-          		if(vel[1] < -3.0f) vel[1] = -vel[1] * 0.3f; else if(vel[1] < 0.0f) vel[1] = 0.0f;
-          		float damp = 1.0f - MIN(1.0f, 3.0f * t);
-          		vel[0] *= damp; vel[2] *= damp;
-          		ang[0] *= damp; ang[1] *= damp; ang[2] *= damp;
-          		float lie = 1.0f - MIN(1.0f, 6.0f * t);
-          		rot[0] *= lie; rot[2] *= lie;
-          		if(fabsf(vel[0]) + fabsf(vel[2]) < 0.4f && fabsf(vel[1]) < 0.5f){
-          			vel[0] = vel[1] = vel[2] = 0.0f;
-          			ang[0] = ang[1] = ang[2] = 0.0f;
-          		}
-          	}
-          	Rot3ToMat3(rot, m);
-          }
-
-          '''
-          BLOW_INIT = (' wreck = 1; for(int r = 0; r < 4; r++) for(int c = 0; c < 3; c++) gunMat[r][c] = turMat[r][c];'
-                       ' Mat3ToRot3(turMat, turRotD); Mat3ToRot3(turMat, gunRotD);'
-                       ' { float rr[6]; for(int i = 0; i < 6; i++) rr[i] = ((TMrandom() % 2001) - 1000) * 0.001f;'
-                       ' turAng[0] = rr[0] * 3.0f; turAng[1] = rr[1] * 4.0f; turAng[2] = rr[2] * 3.0f;'
-                       ' gunVel[0] = turVel[0] + rr[3] * 5.0f; gunVel[1] = turVel[1] + 3.0f + rr[4] * 2.0f; gunVel[2] = turVel[2] + rr[5] * 5.0f;'
-                       ' gunAng[0] = rr[3] * 8.0f; gunAng[1] = rr[4] * 8.0f; gunAng[2] = rr[5] * 8.0f; }')
-          STEP = ('if(egod && (wreck || turretblowtime < 10000)){ float t = VW->FrameFrac(); '
-                  'if(wreck){ TMDebrisStep(turMat, turVel, turRotD, turAng, 0.7f, t, egod->gravity, VW); '
-                  'TMDebrisStep(gunMat, gunVel, gunRotD, gunAng, 0.3f, t, egod->gravity, VW); } '
-                  'else { for(int i = 0; i < 3; i++){ turMat[3][i] += turVel[i] * t + egod->gravity[i] * t * t * 0.5f; turVel[i] += egod->gravity[i] * t; } } }')
-          patch("EntityTank.h", [
-              ("wreck members", r"\bVec3 turVel;", "Vec3 turVel; Mat43 gunMat; Vec3 gunVel, turRotD, gunRotD, turAng, gunAng; int wreck;", 1),
-          ])
-          patch("EntityRacetank.cpp", [
-              ("debris helper",  r"float TurretSpeedScale = 1\.0f;", lambda m: HELPER + m.group(0), 1),
-              ("wreck init",     r"ClearVec3\(turVel\);", "ClearVec3(turVel); ClearVec3(gunVel); ClearVec3(turRotD); ClearVec3(gunRotD); ClearVec3(turAng); ClearVec3(gunAng); IdentityMat43(gunMat); wreck = 0;", 1),
-              ("wreck on blow",  r"(AddVec3\(Velocity, turVel\);[^\r\n]*\r?\n\s*turretblowtime = 0;)", lambda m: m.group(1) + BLOW_INIT, 1),
-              ("debris step",    r"if\(egod && turretblowtime < 10000\)\{[^\r\n]*\r?\n\s*float t = VW->FrameFrac\(\);\s*for\(int i = 0; i < 3; i\+\+\)\{\s*turMat\[3\]\[i\] \+= turVel\[i\] \* t \+ egod->gravity\[i\] \* t \* t \* 0\.5f;[^\r\n]*\r?\n\s*turVel\[i\] \+= egod->gravity\[i\] \* t;[^\r\n]*\r?\n\s*\}\s*\}",
-                                 lambda m: STEP, 1),
-              ("no fade-out",    r"turretfade = 1\.0f - \(\(float\)turretblowtime / 5000\.0f\);", "turretfade = wreck ? TP->type_fade : 1.0f - ((float)turretblowtime / 5000.0f);", 1),
-              ("wreck reset",    r"Mat43 tmpMat;//tankMat,", "if(turretattached) wreck = 0; Mat43 tmpMat;//tankMat,", 1),
-              ("body stays",     r"if\(ghost\)\{\s*fade = 0\.0f;", lambda m: m.group(0).replace("fade = 0.0f;", "fade = wreck ? TP->type_fade : 0.0f;"), 1),
-              ("gun own matrix", r"gunmeshobj\.Configure\(texture, TP->gunmesh, turMat, turMat\[3\],",
-                                 "gunmeshobj.Configure(texture, TP->gunmesh, ((wreck && !turretattached) ? gunMat : turMat), ((wreck && !turretattached) ? gunMat : turMat)[3],", 1),
-              ("wreck stays put", r"vh\.Think\(ltread, rtread, VW->Time\(\), Position, Rotation, Velocity, &turRot\[1\], TurretSteerVel, &VW->Map\);",
-                                 "vh.Think(wreck ? 0.0f : ltread, wreck ? 0.0f : rtread, VW->Time(), Position, Rotation, Velocity, &turRot[1], TurretSteerVel, &VW->Map);", 1),
           ])
           # crosshair: a "+" in the middle of the screen, drawn like the other HUD text
           p = D + "TankGame.cpp"
@@ -760,6 +707,212 @@ jobs:
           if c != 1: sys.exit("PATCH FAILED: 'Rot3 r;' matched %d time(s), expected 1" % c)
           open(p, "wb").write(s.encode("latin1"))
           print("ok: EntityRacetank.cpp - spawn roll initialised")
+          PYEOF
+
+      - name: Animated wheels and treads
+        shell: bash
+        run: |
+          # Wheels (WheelMesh<n>/Wheel<n> in the .ent) turn with the distance each track drives; tread meshes
+          # (TreadMeshL/R) get a scrolling V texture offset. Tanks without those keys are unaffected.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              crlf = "\r\n" in s
+              return s.replace("\r\n", "\n"), crlf
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what, flags=0):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s, flags=flags)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          # ---------------------------------------------------------------- Poly.h
+          p = "src/game/Poly.h"
+          s, crlf = load(p)
+          s = sub1(s, r"\tfloat PerturbX, PerturbZ, PerturbScale, Perturb;\n",
+                   "\\0\tfloat UVOffsetV;\t//Added to every V texcoord (scrolling tank treads).\n\tbool TileV;\t//Draw with GL_REPEAT on the V axis.\n",
+                   "Poly.h - MeshObject UV offset members")
+          s = sub1(s, r"MeshObject\(\) : Perturb\(0\), PerturbX\(0\), PerturbZ\(0\), PerturbScale\(1\) \{ \};",
+                   "MeshObject() : Perturb(0), PerturbX(0), PerturbZ(0), PerturbScale(1), UVOffsetV(0), TileV(false) { };",
+                   "Poly.h - MeshObject constructor")
+          save(p, s, crlf)
+
+          # ---------------------------------------------------------------- GLPolyRender.cpp
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = sub1(s, r"tex\[0\]\[1\] = pp->UV\.V\[0\];", "tex[0][1] = pp->UV.V[0] + thismesh->UVOffsetV;", "GLPolyRender - strip UV offset")
+          s = sub1(s, r"tex\[i\]\[1\] = pp->UV\.V\[i\];", "tex[i][1] = pp->UV.V[i] + thismesh->UVOffsetV;", "GLPolyRender - triangle UV offset")
+          s = sub1(s, r"(?m)^([ \t]*)if\(thismesh->Texture\) PR->GLBindTexture\(thismesh->Texture->id\);\n",
+                   "\\0\\1if(thismesh->TileV && thismesh->Texture) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);\n",
+                   "GLPolyRender - repeat wrap for treads")
+          save(p, s, crlf)
+
+          # ---------------------------------------------------------------- EntityTank.h
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = sub1(s, r"#define NUM_TURRET_BOLTONS 2\n", "\\0#define MAX_TANK_WHEELS 32\n", "EntityTank.h - wheel limit")
+          s = sub1(s, r"\tVec3 type_bolton\[NUM_BOLTONS\];[^\n]*\n", """\\0\t//Animated running gear (wheels turn, tread textures scroll).  All optional.
+          \tCStr wheeltexfile, treadtexfile;
+          \tImageNode *wheeltex, *treadtex;
+          \tCStr treadmeshfile[2];	//0 = left, 1 = right.
+          \tMesh *treadmesh[2];
+          \tfloat treadscroll[2];	//V units per model unit of travel, signed.
+          \tint numwheels;
+          \tCStr wheelmeshfile[MAX_TANK_WHEELS];
+          \tMesh *wheelmesh[MAX_TANK_WHEELS];
+          \tVec3 wheelpos[MAX_TANK_WHEELS];	//As written in the .ent: model units, relative to the turret pivot.
+          \tfloat wheelradius[MAX_TANK_WHEELS];
+          \tint wheelside[MAX_TANK_WHEELS];	//0 = left, 1 = right.
+          \tVec3 wheelposc[MAX_TANK_WHEELS];	//Computed: game units, relative to the centred hull.
+          \tfloat wheelradc[MAX_TANK_WHEELS];
+          \tfloat tracklocalx[2];
+          """, "EntityTank.h - type members")
+          s = sub1(s, r"\tMeshObject turretmeshobj, gunmeshobj;\n", """\\0\tMeshObject wheelobj[MAX_TANK_WHEELS], treadobj[2];
+          \tdouble trackdist[2] = {0.0, 0.0};	//Distance each track has travelled, game units.
+          \tfloat prevtrack[2][3];
+          \tbool havetrack = false;
+          \tvoid DrawRunningGear(EntityRacetankType *T, int rendflags, float opac, int trans, bool secondary, bool animate);
+          """, "EntityTank.h - entity members")
+          save(p, s, crlf)
+
+          # ---------------------------------------------------------------- EntityRacetank.cpp
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+
+          s = sub1(s, r"(?m)^\tturretmesh = gunmesh = NULL;\n", """\\0\twheeltex = treadtex = NULL;
+          \tnumwheels = 0;
+          \tfor(int i = 0; i < 2; i++){ treadmesh[i] = NULL; treadscroll[i] = 0.0f; tracklocalx[i] = (i ? 1.0f : -1.0f); }
+          \tfor(int i = 0; i < MAX_TANK_WHEELS; i++){
+          \t\twheelmesh[i] = NULL;  wheelradius[i] = 0.3f;  wheelside[i] = 0;
+          \t\tClearVec3(wheelpos[i]);  ClearVec3(wheelposc[i]);  wheelradc[i] = 0.3f;
+          \t}
+          """, "EntityRacetank.cpp - type init")
+
+          s = sub1(s, r"\t\tif\(cfg->FindKey\(\"multikilltime\"\)\) cfg->GetFloatVal\(&type_multikilltime\);\n", """\\0\t\t//Wheels and treads.
+          \t\tif(cfg->FindKey("wheeltexture")) cfg->GetStringVal(wheeltexfile);
+          \t\tif(cfg->FindKey("treadtexture")) cfg->GetStringVal(treadtexfile);
+          \t\tif(cfg->FindKey("treadmeshl")) cfg->GetStringVal(treadmeshfile[0]);
+          \t\tif(cfg->FindKey("treadmeshr")) cfg->GetStringVal(treadmeshfile[1]);
+          \t\tif(cfg->FindKey("treadscrolll")) cfg->GetFloatVal(&treadscroll[0]);
+          \t\tif(cfg->FindKey("treadscrollr")) cfg->GetFloatVal(&treadscroll[1]);
+          \t\tfor(int i = 0; i < MAX_TANK_WHEELS; i++){
+          \t\t\tif(!cfg->FindKey("wheelmesh" + String(i))) continue;
+          \t\t\tcfg->GetStringVal(wheelmeshfile[numwheels]);
+          \t\t\tfloat w[5] = {0.0f, 0.0f, 0.0f, 0.3f, 0.0f};
+          \t\t\tif(cfg->FindKey("wheel" + String(i))) cfg->GetFloatVals(w, 5);
+          \t\t\tfor(int k = 0; k < 3; k++) wheelpos[numwheels][k] = w[k];
+          \t\t\twheelradius[numwheels] = w[3];
+          \t\t\twheelside[numwheels] = (w[4] > 0.5f) ? 1 : 0;
+          \t\t\tnumwheels++;
+          \t\t}
+          """, "EntityRacetank.cpp - parse .ent keys")
+
+          s = sub1(s, r"(?m)^\tif\(texture && mesh && turretmesh\)\{\n", """\t//Wheels and treads.  The hull has been centred by now, so mesh->Offset is known.
+          \t{
+          \t\tfloat sumx[2] = {0.0f, 0.0f};  int cnt[2] = {0, 0};
+          \t\tif(wheeltexfile.len() > 0) wheeltex = VW->GetImage(wheeltexfile, true);
+          \t\tif(treadtexfile.len() > 0) treadtex = VW->GetImage(treadtexfile, true);
+          \t\tfor(int i = 0; i < 2; i++){
+          \t\t\ttreadmesh[i] = (treadmeshfile[i].len() > 0) ? VW->GetMesh(treadmeshfile[i], type_scale, smooth) : NULL;
+          \t\t\tif(treadmesh[i] && mesh) treadmesh[i]->SetShift(mesh->Offset);
+          \t\t}
+          \t\tfor(int i = 0; i < numwheels; i++){
+          \t\t\twheelmesh[i] = VW->GetMesh(wheelmeshfile[i], type_scale, smooth);
+          \t\t\tfor(int k = 0; k < 3; k++) wheelposc[i][k] = wheelpos[i][k] * type_scale + (mesh ? mesh->Offset[k] : 0.0f);
+          \t\t\twheelradc[i] = MAX(0.01f, wheelradius[i] * type_scale);
+          \t\t\tsumx[wheelside[i]] += wheelposc[i][0];  cnt[wheelside[i]]++;
+          \t\t}
+          \t\tfor(int i = 0; i < 2; i++) if(cnt[i] > 0) tracklocalx[i] = sumx[i] / (float)cnt[i];
+          \t}
+          \\0""", "EntityRacetank.cpp - cache wheels and treads")
+
+          s = sub1(s, r"(?m)^\tfl->FileCRC\(gunmeshfile2\);\n", """\\0\tif(wheeltexfile.len() > 0) fl->FileCRC(wheeltexfile);
+          \tif(treadtexfile.len() > 0) fl->FileCRC(treadtexfile);
+          \tfor(int i = 0; i < 2; i++) if(treadmeshfile[i].len() > 0) fl->FileCRC(treadmeshfile[i]);
+          \tfor(int i = 0; i < numwheels; i++) fl->FileCRC(wheelmeshfile[i]);
+          """, "EntityRacetank.cpp - resource CRC list")
+
+          s = sub1(s, r"(?m)^\tmesh = turretmesh = gunmesh = NULL;\n", """\\0\twheeltex = treadtex = NULL;
+          \ttreadmesh[0] = treadmesh[1] = NULL;
+          \tfor(int i = 0; i < MAX_TANK_WHEELS; i++) wheelmesh[i] = NULL;
+          """, "EntityRacetank.cpp - unlink")
+
+          # Main render path: after the gun is added.
+          s = sub1(s, r"(?m)^(\t\t\telse VW->PolyRend->AddSolidObject\(&gunmeshobj\);\n\t\t\}\n\t\}\n)",
+                   "\\0\tDrawRunningGear(TP, rendflags, fade, trans, false, true);\n",
+                   "EntityRacetank.cpp - draw gear (game)")
+
+          # Preview / doppelganger path.
+          s = sub1(s, r"(?m)^(\t\t//\tVW->PolyRend->AddMeshMat\(TP->gunmesh, turMat, true, TP->type_rendflags\);\n\t\t\}\n)",
+                   "\\0\t\tDrawRunningGear(RTP, rendflags, fade, trans, true, false);\n",
+                   "EntityRacetank.cpp - draw gear (preview)")
+
+          if not s.endswith("\n"): s += "\n"
+          s += r'''
+          //Wheels turn and treads scroll with the distance each track has covered.  Wheels are drawn about
+          //their own axle (local X); treads are the hull mesh's neighbours with a moving V offset.
+          void EntityRacetank::DrawRunningGear(EntityRacetankType *T, int rendflags, float opac, int trans, bool secondary, bool animate){
+          	if(!T || !T->mesh) return;
+          	if(T->numwheels <= 0 && !T->treadmesh[0] && !T->treadmesh[1]) return;
+          	if(animate){
+          		for(int s = 0; s < 2; s++){
+          			float p[3];
+          			for(int k = 0; k < 3; k++) p[k] = T->tracklocalx[s] * tankMat[0][k] + tankMat[3][k];	//Where this track's centre is now.
+          			if(havetrack){
+          				float d = 0.0f;
+          				for(int k = 0; k < 3; k++) d += (p[k] - prevtrack[s][k]) * tankMat[2][k];	//Movement along the tank's forward axis.
+          				if(d > 3.0f || d < -3.0f) d = 0.0f;	//Teleport/respawn.
+          				trackdist[s] += d;
+          			}
+          			for(int k = 0; k < 3; k++) prevtrack[s][k] = p[k];
+          		}
+          		if(!havetrack){ trackdist[0] = trackdist[1] = 0.0; }
+          		havetrack = true;
+          	}
+          	const double twopi = 6.283185307179586;
+          	ImageNode *wtex = T->wheeltex ? T->wheeltex : T->texture;
+          	ImageNode *ttex = T->treadtex ? T->treadtex : T->texture;
+          	float lod = secondary ? 10.0f : T->mesh->LodBias;
+          	for(int i = 0; i < T->numwheels; i++){
+          		if(!T->wheelmesh[i]) continue;
+          		double a = fmod(trackdist[T->wheelside[i]] / (double)T->wheelradc[i], twopi);
+          		float c = (float)cos(a), sn = (float)sin(a);
+          		Mat43 wm, wo;
+          		wm[0][0] = 1.0f; wm[0][1] = 0.0f; wm[0][2] = 0.0f;
+          		wm[1][0] = 0.0f; wm[1][1] = c;    wm[1][2] = sn;
+          		wm[2][0] = 0.0f; wm[2][1] = -sn;  wm[2][2] = c;
+          		for(int k = 0; k < 3; k++) wm[3][k] = T->wheelposc[i][k];
+          		Mat43MulMat43(wm, tankMat, wo);
+          		MeshObject *o = &wheelobj[i];
+          		o->Configure(wtex, T->wheelmesh[i], wo, wo[3], rendflags, opac, T->wheelmesh[i]->BndRad, lod);
+          		o->Perturb = meshobj.Perturb;  o->PerturbX = meshobj.PerturbX;  o->PerturbZ = meshobj.PerturbZ;  o->PerturbScale = 1.0f;
+          		o->UVOffsetV = 0.0f;  o->TileV = false;
+          		if(secondary) VW->PolyRend->AddSecondaryObject(o);
+          		else if(trans) VW->PolyRend->AddTransObject(o);
+          		else VW->PolyRend->AddSolidObject(o);
+          	}
+          	for(int s = 0; s < 2; s++){
+          		if(!T->treadmesh[s]) continue;
+          		double ph = (T->type_scale > 0.0f) ? (T->treadscroll[s] * trackdist[s] / (double)T->type_scale) : 0.0;
+          		ph = fmod(ph, 1.0);
+          		MeshObject *o = &treadobj[s];
+          		o->Configure(ttex, T->treadmesh[s], tankMat, tankMat[3], rendflags, opac, T->treadmesh[s]->BndRad, lod);
+          		o->Perturb = meshobj.Perturb;  o->PerturbX = meshobj.PerturbX;  o->PerturbZ = meshobj.PerturbZ;  o->PerturbScale = 1.0f;
+          		o->UVOffsetV = (float)ph;  o->TileV = true;
+          		if(secondary) VW->PolyRend->AddSecondaryObject(o);
+          		else if(trans) VW->PolyRend->AddTransObject(o);
+          		else VW->PolyRend->AddSolidObject(o);
+          	}
+          }
+          '''
+          save(p, s, crlf)
+          print("all gear patches applied")
           PYEOF
 
       - name: Install zlib (32-bit)
