@@ -1429,6 +1429,155 @@ jobs:
           print("all fixed-gun patches applied")
           PYEOF
 
+      - name: Wider field of view and pitch black wrecks
+        shell: bash
+        run: |
+          # FOV: change FovBase in TankGame.cpp (75 here, the original was 50). Destroyed tanks, wheels and treads draw unlit.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def subn(s, pattern, repl, what, count=1):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups else ""), s)
+              if c != count: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, count))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "Poly.h"; s, crlf = load(p)
+          s = subn(s, r"\tbool TileV;[^\n]*\n", "\\0\tfloat Darken;\t//0 = normal lighting, 1 = pitch black (wrecks).\n", "Poly.h - Darken member")
+          s = subn(s, r"TileV\(false\) \{ \};", "TileV(false), Darken(0) { };", "Poly.h - Darken init")
+          save(p, s, crlf)
+
+          p = D + "GL/GLPolyRender.cpp"; s, crlf = load(p)
+          s = subn(s, r"float LightScale = 1\.0f;", "float LightScale = 1.0f - thismesh->Darken;", "GLPolyRender.cpp - base light scale")
+          s = subn(s, r"LightScale = 1\.0f - thismesh->Opacity;", "LightScale = (1.0f - thismesh->Opacity) * (1.0f - thismesh->Darken);", "GLPolyRender.cpp - envmap light scale")
+          s = subn(s, r"LightScale = thismesh->Opacity;", "LightScale = thismesh->Opacity * (1.0f - thismesh->Darken);", "GLPolyRender.cpp - additive light scale", 2)
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = subn(s, r"(?m)^\tint tankvis = 0;\n", "\t{ float dk = (health <= 0.0f) ? 1.0f : 0.0f; meshobj.Darken = turretmeshobj.Darken = gunmeshobj.Darken = dk; }\t//Destroyed tanks are pitch black.\n\\0", "EntityRacetank.cpp - black wrecks")
+          s = subn(s, r"(\t+)o->UVOffsetV = ", "\\1o->Darken = meshobj.Darken;\n\\0", "EntityRacetank.cpp - black wheels and treads", 2)
+          save(p, s, crlf)
+
+          p = D + "TankGame.cpp"; s, crlf = load(p)
+          s = subn(s, r"float viewangle = min\(60\.0f, 50\.0f \+ \(LengthVec3\(PlayerEnt->Velocity\) \* 0\.5f\)\);",
+                   "const float FovBase = 75.0f;\t//Horizontal field of view in degrees (the original was 50, widening to 60 at speed).\n\tfloat viewangle = min(FovBase + 10.0f, FovBase + (LengthVec3(PlayerEnt->Velocity) * 0.5f));", "TankGame.cpp - wider field of view")
+          save(p, s, crlf)
+          print("all look patches applied")
+          PYEOF
+
+      - name: Selectable main gun (machine gun tanks)
+        shell: bash
+        run: |
+          # Tank .ent: ProjectileType = 30mm, ReloadTime = 0.1, DamageScale = 0.5, Spread = 2 (degrees), FireSound = machinegun1
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups else ""), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"\tCStr projectiletype;\n", "\\0\tCStr type_maingunsound;\t//Optional looping sound entity played while the main gun fires (FireSound).\n\tfloat type_spread;\t//Random shot spread of the main gun, in degrees (Spread).\n", "EntityTank.h - type members")
+          s = sub1(s, r"int wreck; EntityGID weaponslot", "int wreck; EntityGID maingunsound; EntityGID weaponslot", "EntityTank.h - entity member")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\treloadtime = 3\.0f;\n", "\\0\ttype_spread = 0.0f;\n", "EntityRacetank.cpp - default spread")
+          s = sub1(s, r'if\(cfg->FindKey\("fixedgun"\)\) cfg->GetIntVal\(&type_fixedgun\);',
+                   '\\0 if(cfg->FindKey("firesound")) cfg->GetStringVal(type_maingunsound); if(cfg->FindKey("spread")) cfg->GetFloatVal(&type_spread);', "EntityRacetank.cpp - FireSound and Spread keys")
+          s = sub1(s, r'(?m)^(\t+)VW->CacheResources\("projectile", projectiletype\);\n', '\\0\\1if(type_maingunsound.len() > 0) VW->CacheResources("sound", type_maingunsound);\n', "EntityRacetank.cpp - cache sound")
+          s = sub1(s, r'(?m)^(\t+)VW->ListResources\("projectile", projectiletype\);\n', '\\0\\1if(type_maingunsound.len() > 0) VW->ListResources("sound", type_maingunsound);\n', "EntityRacetank.cpp - list sound")
+          s = sub1(s, r"wreck = 0; weaponentity = 0;", "wreck = 0; maingunsound = 0; weaponentity = 0;", "EntityRacetank.cpp - init")
+          s = sub1(s, r'\t+EntityBase \*ew = VW->AddEntity\("projectile", TP->projectiletype, p, NULL, v, GID, 0, 0, ADDENTITY_FORCENET\);\n',
+           "\t\t\t\tif(TP->type_spread > 0.0f){ float sp = tanf(TP->type_spread * 0.0174533f); for(int i = 0; i < 3; i++) v[i] += ((TMrandom() % 2001) - 1000) * 0.001f * sp; NormVec3(v); }\t//Random spread.\n"
+           "\\0"
+           "\t\t\t\tif(TP->type_maingunsound.len() > 0 && !maingunsound){\t//Start the looping fire sound; it is stopped when the trigger is released.\n"
+           "\t\t\t\t\tEntityTypeBase *set = VW->FindEntityType(\"sound\", TP->type_maingunsound);\n"
+           "\t\t\t\t\tif(set){\n"
+           "\t\t\t\t\t\tbool lp = set->InterrogateInt(\"loop\") != 0;\n"
+           "\t\t\t\t\t\tEntityBase *se = VW->AddEntity(set, Position, NULL, Velocity, GID, 0, 0, (lp ? 0 : ADDENTITY_FORCENET));\n"
+           "\t\t\t\t\t\tif(se && lp){ maingunsound = se->GID; se->SetInt(ATT_CONNECTED_ENT, GID); }\n"
+           "\t\t\t\t\t}\n"
+           "\t\t\t\t}\n", "EntityRacetank.cpp - spread and fire sound")
+          s = sub1(s, r"\t//\n\t//Continuously looping engine sounds\.\n",
+           "\tif(maingunsound && (!Fire || ammo <= 0 || health <= 0.0f || wreck)){\t//Trigger released: stop the looping fire sound.\n"
+           "\t\tEntityBase *se = VW->GetEntity(maingunsound);\n"
+           "\t\tif(se && se->SetInt(ATT_CMD_NICEREMOVE, 1) == false) se->Remove();\n"
+           "\t\tmaingunsound = 0;\n\t}\n\\0", "EntityRacetank.cpp - stop sound")
+          save(p, s, crlf)
+          print("all main gun patches applied")
+          PYEOF
+
+      - name: Visual wheel steering
+        shell: bash
+        run: |
+          # Tank .ent: WheelSteer<n> = 1 (front) or -1 (rear counter-steer) and SteerAngle = 30 (degrees). Looks only; physics unchanged.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups else ""), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"\tfloat tracklocalx\[2\];\n", "\\0\tfloat wheelsteer[MAX_TANK_WHEELS];\t//1 = turns with the steering, -1 = counter-steers, 0 = fixed.\n\tfloat steerangle;\t//Largest wheel steering angle, degrees.\n", "EntityTank.h - type steer members")
+          s = sub1(s, r"EntityGID maingunsound;", "EntityGID maingunsound; float steerang;", "EntityTank.h - entity steer angle")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"wheelside\[i\] = 0;", "wheelside[i] = 0;  wheelsteer[i] = 0.0f;", "EntityRacetank.cpp - default wheel steer")
+          s = sub1(s, r"(?m)^\ttype_spread = 0\.0f;\n", "\\0\tsteerangle = 30.0f;\n", "EntityRacetank.cpp - default steer angle")
+          s = sub1(s, r"(\t+)wheelside\[numwheels\] = \(w\[4\] > 0\.5f\) \? 1 : 0;\n",
+                   '\\0\\1wheelsteer[numwheels] = 0.0f;  if(cfg->FindKey("wheelsteer" + String(i))) cfg->GetFloatVal(&wheelsteer[numwheels]);\n', "EntityRacetank.cpp - WheelSteer key")
+          s = sub1(s, r"cfg->GetFloatVal\(&type_spread\);", "\\0 if(cfg->FindKey(\"steerangle\")) cfg->GetFloatVal(&steerangle);", "EntityRacetank.cpp - SteerAngle key")
+          s = sub1(s, r"maingunsound = 0; weaponentity = 0;", "maingunsound = 0; steerang = 0.0f; weaponentity = 0;", "EntityRacetank.cpp - init")
+          s = sub1(s, r"(?m)^\tif\(!debris\) geardebris = false;\n",
+           "\\0\tif(animate){\t//Visual steering: front wheels follow the steering input, smoothed.\n"
+           "\t\tfloat tg = debris ? 0.0f : CLAMP(Steer, -1.0f, 1.0f) * T->steerangle * DEG2RAD;\n"
+           "\t\tsteerang += (tg - steerang) * MIN(1.0f, VW->FrameFrac() * 8.0f);\n\t}\n", "EntityRacetank.cpp - smooth steer angle")
+          s = sub1(s, r"\t+wm\[0\]\[0\] = 1\.0f; wm\[0\]\[1\] = 0\.0f; wm\[0\]\[2\] = 0\.0f;\n\t+wm\[1\]\[0\] = 0\.0f; wm\[1\]\[1\] = c;    wm\[1\]\[2\] = sn;\n\t+wm\[2\]\[0\] = 0\.0f; wm\[2\]\[1\] = -sn;  wm\[2\]\[2\] = c;\n",
+           "\t\t\tfloat ya = T->wheelsteer[i] * steerang, cy = cosf(ya), sy = sinf(ya);\t//Spin about the axle, then turn about the vertical axis.\n"
+           "\t\t\twm[0][0] = cy;      wm[0][1] = 0.0f; wm[0][2] = -sy;\n"
+           "\t\t\twm[1][0] = sn * sy; wm[1][1] = c;    wm[1][2] = sn * cy;\n"
+           "\t\t\twm[2][0] = c * sy;  wm[2][1] = -sn;  wm[2][2] = c * cy;\n", "EntityRacetank.cpp - steered wheel matrix")
+          save(p, s, crlf)
+          print("all wheel steering patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
