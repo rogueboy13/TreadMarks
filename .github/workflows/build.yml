@@ -1682,6 +1682,153 @@ jobs:
           print("all wreck fire and ammo pickup patches applied")
           PYEOF
 
+      - name: Race mode - tank keeps driving when the turret is blown off
+        shell: bash
+        run: |
+          # In race mode only the turret and bolt-on weapons are lost: the hull keeps driving, keeps its wheels and stays unburnt.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          RACE = "(VW->GameMode() & GAMEMODE_RACE)"
+          p = "src/game/EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"vh\.Think\(wreck \? 0\.0f : ltread, wreck \? 0\.0f : rtread,",
+                   "vh.Think((wreck && !%s) ? 0.0f : ltread, (wreck && !%s) ? 0.0f : rtread," % (RACE, RACE), "EntityRacetank.cpp - race wrecks keep driving")
+          s = sub1(s, r"bool debris = animate && wreck && !turretattached;",
+                   "bool debris = animate && wreck && !turretattached && !%s;" % RACE, "EntityRacetank.cpp - wheels stay on in race")
+          s = sub1(s, r"\{ float dk = \(health <= 0\.0f\) \? 1\.0f : 0\.0f; meshobj\.Darken = turretmeshobj\.Darken = gunmeshobj\.Darken = dk; \}",
+                   "{ float dk = (health <= 0.0f && !%s) ? 1.0f : 0.0f; float dt = (health <= 0.0f || (wreck && !turretattached)) ? 1.0f : 0.0f; meshobj.Darken = dk; turretmeshobj.Darken = gunmeshobj.Darken = dt; }" % RACE, "EntityRacetank.cpp - race: only the turret blackens")
+          s = sub1(s, r"\tif\(health <= 0\.0f\)\{\n\t\tif\(deathtime == 0\)",
+                   "\tif(health <= 0.0f && !%s){\n\t\tif(deathtime == 0)" % RACE, "EntityRacetank.cpp - no hull fire in race")
+          save(p, s, crlf)
+          print("all race-mode patches applied")
+          PYEOF
+
+      - name: Opponent tank choice without teams, no deformed wheels
+        shell: bash
+        run: |
+          # Without teams the menu has Bots: <tank> and a skin button (Random = like before). Wheels and treads no longer deform.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what, count=1):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups else ""), s)
+              if c != count: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, count))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          # Wheels and treads never crumple with the hull (only body, turret and gun deform).
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"o->Perturb = meshobj\.Perturb;  o->PerturbX = meshobj\.PerturbX;  o->PerturbZ = meshobj\.PerturbZ;  o->PerturbScale = 1\.0f;",
+                   "o->Perturb = 0.0f;  o->PerturbX = o->PerturbZ = 0.0f;  o->PerturbScale = 1.0f;\t//Wheels and treads stay undeformed.", "EntityRacetank.cpp - no deformation on wheels and treads", 2)
+          save(p, s, crlf)
+
+          # Bot tank and skin choice for games without teams.
+          p = D + "TankGame.h"; s, crlf = load(p)
+          s = sub1(s, r"int TeamSkin\[MaxTeams\];", "\\0 CStr BotTank; int BotSkin;", "TankGame.h - bot settings")
+          save(p, s, crlf)
+
+          p = D + "TankGame.cpp"; s, crlf = load(p)
+          s = sub1(s, r"for\(int i = 0; i < MaxTeams; i\+\+\) TeamSkin\[i\] = -1;", "\\0 BotSkin = -1;", "TankGame.cpp - default bot skin")
+          BOT_TYPE = "(aiTeamPre >= 0 && aiTeamPre < MaxTeams && GameSettings.TeamTank[aiTeamPre].len() > 0) ? GameSettings.TeamTank[aiTeamPre] : ((aiTeamPre < 0 && GameSettings.BotTank.len() > 0 && VW.FindEntityType(\"racetank\", GameSettings.BotTank)) ? GameSettings.BotTank : RandTankType())"
+          BOT_TYPE_OLD = "(aiTeamPre >= 0 && aiTeamPre < MaxTeams && GameSettings.TeamTank[aiTeamPre].len() > 0) ? GameSettings.TeamTank[aiTeamPre] : RandTankType()"
+          BOT_SKIN_OLD = "(aiTeamPre >= 0 && aiTeamPre < MaxTeams) ? GameSettings.TeamSkin[aiTeamPre] : -1"
+          BOT_SKIN = "(aiTeamPre >= 0 && aiTeamPre < MaxTeams) ? GameSettings.TeamSkin[aiTeamPre] : (aiTeamPre < 0 && GameSettings.BotTank.len() > 0 ? GameSettings.BotSkin : -1)"
+          assert s.count(BOT_TYPE_OLD) == 2 and s.count(BOT_SKIN_OLD) == 2
+          s = s.replace(BOT_TYPE_OLD, BOT_TYPE).replace(BOT_SKIN_OLD, BOT_SKIN)
+          print("ok: TankGame.cpp - bots use the chosen tank and skin when there are no teams")
+          save(p, s, crlf)
+
+          p = D + "TankRacing.cpp"; s, crlf = load(p)
+          s = sub1(s, r'Registry::Get\(\)\.WriteDword\("TankSkin", CTankGame::Get\(\)\.GetSettings\(\)->TankSkin\);',
+                   '\\0 Registry::Get().WriteString("BotTank", CTankGame::Get().GetSettings()->BotTank); Registry::Get().WriteDword("BotSkin", CTankGame::Get().GetSettings()->BotSkin + 1);', "TankRacing.cpp - save bot choice")
+          s = sub1(s, r'Registry::Get\(\)\.ReadDword\("TankSkin", &CTankGame::Get\(\)\.GetSettings\(\)->TankSkin\);',
+                   '\\0 Registry::Get().ReadString("BotTank", &CTankGame::Get().GetSettings()->BotTank); { int bv = 0; Registry::Get().ReadDword("BotSkin", &bv); CTankGame::Get().GetSettings()->BotSkin = bv - 1; }', "TankRacing.cpp - load bot choice")
+          save(p, s, crlf)
+
+          p = D + "TankGUI.h"; s, crlf = load(p)
+          s = sub1(s, r"BID_TankSkin, BID_TeamTankSkin,", "BID_TankSkin, BID_TeamTankSkin, BID_BotTankType, BID_BotTankSkin,", "TankGUI.h - button ids")
+          save(p, s, crlf)
+
+          p = D + "TankGUI.cpp"; s, crlf = load(p)
+          s = sub1(s, r"\t\t\}else\{\n\t\t\tGuiSkipSlots\(3\);\n\t\t\}\n",
+           "\t\t}else{\n"
+           "\t\t\t//No teams: choose the tank and skin of the computer opponents (Random = a different tank each time).\n"
+           "\t\t\tCStr tn(\"Random\");\n"
+           "\t\t\tfor(int i = 0; i < tg.GetNumTankTypes(); i++) if(tg.GetTankType(i).type == tg.GetSettings()->BotTank) tn = tg.GetTankType(i).title;\n"
+           "\t\t\tEntityTypeBase *bet = (tg.GetSettings()->BotTank.len() > 0) ? tg.GetVW()->FindEntityType(\"racetank\", tg.GetSettings()->BotTank) : NULL;\n"
+           "\t\t\tint bnsk = bet ? bet->InterrogateInt(\"numskins\") : 1;\n"
+           "\t\t\tif(!bet){ tg.GetSettings()->BotTank = CStr(); tn = \"Random\"; }\n"
+           "\t\t\tif(tg.GetSettings()->BotSkin >= bnsk) tg.GetSettings()->BotSkin = -1;\n"
+           "\t\t\tGuiSkipSlots(1);\n"
+           "\t\t\tsprintf(tempstr, \"Bots: %.8s\", tn.get());\n"
+           "\t\t\tGuiEnt(\"guibutton\", \"button1\", CVec3(.55, .85, 0), CVec3(.02, .04, 0), CVec3(1, 1, 1), tempstr, BID_BotTankType, false, 0, 0);\n"
+           "\t\t\tif(tg.GetSettings()->BotSkin < 0) sprintf(tempstr, \"Skin: Rnd\"); else sprintf(tempstr, \"Skin %d\", tg.GetSettings()->BotSkin + 1);\n"
+           "\t\t\tGuiEnt(\"guibutton\", \"button1\", CVec3(.84, .85, 0), CVec3(.02, .04, 0), CVec3(1, 1, 1), tempstr, BID_BotTankSkin, false, 0, 0);\n"
+           "\t\t}\n", "TankGUI.cpp - bot tank buttons")
+          s = sub1(s, r"\tcase BID_TeamTankType : \{",
+           "\tcase BID_BotTankType : {\n"
+           "\t\tCTankGame &tg = CTankGame::Get();\n"
+           "\t\tint cur = -1;\n"
+           "\t\tfor(int i = 0; i < tg.GetNumTankTypes(); i++) if(tg.GetTankType(i).type == tg.GetSettings()->BotTank) { cur = i; break; }\n"
+           "\t\tcur++;\n"
+           "\t\tif(cur >= tg.GetNumTankTypes()) tg.GetSettings()->BotTank = CStr(); else tg.GetSettings()->BotTank = tg.GetTankType(cur).type;\n"
+           "\t\ttg.GetSettings()->BotSkin = -1;\n"
+           "\t\t} break;\n"
+           "\tcase BID_BotTankSkin : {\n"
+           "\t\tCTankGame &tg = CTankGame::Get();\n"
+           "\t\tEntityTypeBase *bet = (tg.GetSettings()->BotTank.len() > 0) ? tg.GetVW()->FindEntityType(\"racetank\", tg.GetSettings()->BotTank) : NULL;\n"
+           "\t\tint bnsk = bet ? bet->InterrogateInt(\"numskins\") : 1;\n"
+           "\t\tint bsk = tg.GetSettings()->BotSkin + 1;\t//Random, 1, 2 ... then back to Random.\n"
+           "\t\tif(bsk >= bnsk || !bet) bsk = -1;\n"
+           "\t\ttg.GetSettings()->BotSkin = bsk;\n"
+           "\t\t} break;\n\\0", "TankGUI.cpp - bot button handlers")
+          save(p, s, crlf)
+          print("all bot tank patches applied")
+          PYEOF
+
+      - name: Fixed-gun bots always aim with the body
+        shell: bash
+        run: |
+          # Bots with a fixed cannon turn the whole tank toward you even when they carry a slot 1 weapon.
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/TankAI.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          crlf = "\r\n" in s
+          s = s.replace("\r\n", "\n")
+          pat = r"if\(ThisTank->QueryInt\(ATT_FIXEDGUN\)\)\{\t//No turret: turn the whole tank to face the target, stop and shoot\."
+          s, c = re.subn(pat, "if(((EntityRacetankType*)ThisTank->TypePtr)->type_fixedgun){\t//Fixed cannon: always turn the whole tank to face the target (the turret may swing for a bolt-on weapon at the same time).", s)
+          if c != 1: sys.exit("PATCH FAILED: AI fixed-gun test matched %d time(s)" % c)
+          print("ok: TankAI.cpp - fixed-gun bots always aim with the body")
+          if crlf: s = s.replace("\n", "\r\n")
+          open(p, "wb").write(s.encode("latin1"))
+          print("all bot aim patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
