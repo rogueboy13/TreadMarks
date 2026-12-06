@@ -271,9 +271,10 @@ jobs:
           		EntityBase *nw = VW->GetEntity(attr);
           		int bolt = nw ? nw->QueryInt(ATT_WHICH_BOLTON) : 1;
           		bolt = std::min(std::max(0, bolt), NUM_BOLTONS - 1);
+          		bool hadweapon = (activeslot >= 0 && activeslot < NUM_BOLTONS && weaponslot[activeslot] != 0);
           		weaponslot[bolt] = attr;
-          		activeslot = bolt;	//A new pickup becomes the selected weapon.
-          		weaponentity = attr;
+          		if(!hadweapon || bolt == activeslot) activeslot = bolt;	//Keep the weapon in hand; a pickup is only selected when nothing is held.
+          		weaponentity = weaponslot[activeslot];
           		return true;
           	}
           	if(type == ATT_WEAPON_SELECT){
