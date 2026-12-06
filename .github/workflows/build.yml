@@ -2297,6 +2297,54 @@ jobs:
           open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
+      - name: Smaller menu text (test)
+        shell: bash
+        run: |
+          # TEST BUILD. All menu text is drawn at TMGuiScale (0.75) of its size, lists get more rows and columns, and the tank selection screen is re-laid out.
+          # To try another size change TMGuiScale (1.0 = original) in the line this step adds to TankGUI.cpp.
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/TankGUI.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          crlf = "\r\n" in s
+          s = s.replace("\r\n", "\n")
+
+          def sub(s, pattern, repl, what, expect):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups >= 1 else ""), s)
+              if c != expect: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, expect))
+              print("ok:", what)
+              return s
+
+          # 1. One number for all menu text: TMGuiScale (1.0 = the original size).
+          s = sub(s, r"(?m)^#define MAX_SLOTS 128\n",
+                  "\\0\n//Menu text size multiplier (1.0 = original). Buttons, edit boxes and list boxes are drawn this much smaller; lists get more rows and columns to fill the same space.\n"
+                  "static const float TMGuiScale = 0.75f;\n", "TankGUI.cpp - TMGuiScale", 1)
+          s = sub(s, r"(?m)^(\t+)e = CTankGame::Get\(\)\.GetVW\(\)->AddEntity\(c, t, pos, rot, vel, id, flags, 0, 0\);\n",
+                  "\\1Vec3 rs; CopyVec3(rot, rs);\n"
+                  "\\1if(!strcmp(c, \"guibutton\") || !strcmp(c, \"guiedit\") || !strcmp(c, \"guilistbox\")){ rs[0] *= TMGuiScale; rs[1] *= TMGuiScale; }\n"
+                  "\\1e = CTankGame::Get().GetVW()->AddEntity(c, t, pos, rs, vel, id, flags, 0, 0);\n", "TankGUI.cpp - scale menu text", 1)
+          # 2. Edit boxes sit after their label: the label is now narrower.
+          s = sub(s, r"\(\.025 \* (\d+\.\d+)\)", "(.025 * TMGuiScale * \\1)", "TankGUI.cpp - edit box offsets", 7)
+          # 3. Lists keep their footprint: more columns and rows. The tank list gets a wide box so long names fit.
+          s = re.sub(r"(BID_Tank\);\n\tif\(e\)\{\n\t\te->SetInt\(ATT_CMD_LISTBOX_RESET, 1\);\n\t\te->SetInt\(ATT_LISTBOX_WIDTH, )17\)", lambda m: m.group(1) + "(int)27)", s, count=1)
+          if "(int)27)" not in s: sys.exit("PATCH FAILED: tank list width")
+          print("ok: TankGUI.cpp - wide tank list")
+          for what, att in (("widths", "WIDTH"), ("heights", "HEIGHT")):
+              pat = r"(e->SetInt\(ATT_LISTBOX_%s, )(\d+)\);" % att
+              n = len(re.findall(pat, s))
+              s = re.sub(pat, lambda m: m.group(1) + "(int)(" + m.group(2) + " / TMGuiScale + 0.5f));", s)
+              print("ok: TankGUI.cpp - list %s (%d)" % (what, n))
+          # 4. Tank selection screen: name and skin lines move up, the tank preview is smaller and sits clear of Skin and Back.
+          s = sub(s, r"CVec3\(-4\.0f, -3\.9f, 20\.0f\)", "CVec3(-4.95f, -4.08f, 26.0f)", "TankGUI.cpp - tank preview position", 1)
+          s = sub(s, r"CVec3\(\.05, \.58, 0\)", "CVec3(.05, .52, 0)", "TankGUI.cpp - name label", 1)
+          s = sub(s, r"CVec3\(\.05 \+ \(\.025 \* TMGuiScale \* 6\.0\), \.58, 0\)", "CVec3(.05 + (.025 * TMGuiScale * 6.0), .52, 0)", "TankGUI.cpp - name edit", 1)
+          s = sub(s, r"CVec3\(\.05, \.64, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\), skinstr", "CVec3(.05, .58, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1), skinstr", "TankGUI.cpp - skin line", 1)
+          if crlf: s = s.replace("\n", "\r\n")
+          open(p, "wb").write(s.encode("latin1"))
+          print("all menu scale patches applied")
+          PYEOF
+
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
