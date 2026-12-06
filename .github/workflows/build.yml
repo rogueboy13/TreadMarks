@@ -2409,6 +2409,53 @@ jobs:
           PYEOF
 
 
+      - name: Proper sound positions (left/right panning)
+        shell: bash
+        run: |
+          # Sounds were never given a position, and the listener's direction was set from the camera's rotation angles, so panning was lopsided (often one ear only).
+          # Now the listener stays at the origin and each sound is placed where it really is, as seen from the camera.
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/Sound.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          crlf = "\r\n" in s
+          s = s.replace("\r\n", "\n")
+
+          def rep(s, old, new, what):
+              c = s.count(old)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s.replace(old, new)
+
+          # Every voice is placed relative to the listener, so the left/right balance follows where the sound really is.
+          s = rep(s, "\t\taVoices[iLastVoice].voice.setAttenuation(0.0f);\n",
+                  "\t\taVoices[iLastVoice].voice.setAttenuation(0.0f);\n"
+                  "\t\taVoices[iLastVoice].voice.setRelativeToListener(true);\t//Positions below are relative to the listener, which stays at the origin.\n"
+                  "\t\taVoices[iLastVoice].voice.setPosition(0.0f, 0.0f, 0.0f);\t//Non-positional sounds sit in the middle.\n",
+                  "Sound.cpp - voices are relative to the listener")
+          s = rep(s, "\tsf::Listener::setPosition(vListenerPos[0], vListenerPos[1], vListenerPos[2]);\n\tsf::Listener::setDirection(vListenerRot[0], vListenerRot[1], vListenerRot[2]);\n",
+                  "\t//The listener always sits at the origin facing forward; each sound is moved into the camera's frame instead (right, up, forward).\n"
+                  "\tsf::Listener::setPosition(0.0f, 0.0f, 0.0f);\n"
+                  "\tsf::Listener::setDirection(0.0f, 0.0f, -1.0f);\n"
+                  "\tsf::Listener::setUpVector(0.0f, 1.0f, 0.0f);\n"
+                  "\tMat3 listenerMat;\n"
+                  "\tRot3ToMat3(vListenerRot, listenerMat);\n",
+                  "Sound.cpp - fixed listener")
+          s = rep(s, "\t\t\t\t\tit->voice.setPitch(pitch * fGlobalPitch);\n",
+                  "\t\t\t\t\tit->voice.setPitch(pitch * fGlobalPitch);\n"
+                  "\t\t\t\t\t//Where the sound is as seen from the camera. The game is left handed (z forward), OpenAL right handed (-z forward).\n"
+                  "\t\t\t\t\tVec3 lp;\n"
+                  "\t\t\t\t\tVec3IMulMat3(norm, listenerMat, lp);\n"
+                  "\t\t\t\t\tfloat ld = LengthVec3(lp);\n"
+                  "\t\t\t\t\tfloat soft = (ld < 3.0f) ? (ld / 3.0f) : 1.0f;\t//Sounds right on top of the camera move to the middle instead of flipping sides.\n"
+                  "\t\t\t\t\tit->voice.setPosition(lp[0] * soft, lp[1] * soft, -(lp[2] * soft + (1.0f - soft) * 3.0f));\n",
+                  "Sound.cpp - sounds placed in the camera's frame")
+          if crlf: s = s.replace("\n", "\r\n")
+          open(p, "wb").write(s.encode("latin1"))
+          print("all sound patches applied")
+          PYEOF
+
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
