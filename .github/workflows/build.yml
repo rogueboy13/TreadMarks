@@ -1829,6 +1829,108 @@ jobs:
           print("all bot aim patches applied")
           PYEOF
 
+      - name: Bots decide fire per weapon
+        shell: bash
+        run: |
+          # The cannon and every bolt-on weapon are judged separately (own range, own aim); bots fire all mounted weapons in range.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what, flags=0):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s, flags=flags)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"unsigned int deathtime, wreckfiretime;", "unsigned int deathtime, wreckfiretime; int botctl; int botfire[NUM_BOLTONS];", "EntityTank.h - per-weapon bot fire")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"deathtime = 0; wreckfiretime = 0; weaponentity = 0;", "deathtime = 0; wreckfiretime = 0; botctl = 0; for(int bf = 0; bf < NUM_BOLTONS; bf++) botfire[bf] = 0; weaponentity = 0;", "EntityRacetank.cpp - init")
+          s = sub1(s, r"we->SetInt\(ATT_FIRE, \(sl == activeslot\) \? Fire2 : 0\);",
+                   "we->SetInt(ATT_FIRE, botctl ? botfire[sl] : ((sl == activeslot) ? Fire2 : 0));\t//Bots decide per weapon and fire every mounted weapon in range.", "EntityRacetank.cpp - fire every weapon for bots")
+          save(p, s, crlf)
+
+          NEW = r'''bool CTankAI::CheckFire()
+          {
+          	CTankGame &tg = CTankGame::Get();
+          	EntityBase *e = tg.GetVW()->GetEntity(ThisTank->targetent);
+          	ThisTank->botctl = 1;	//This bot decides for every weapon itself.
+          	for(int sl = 0; sl < NUM_BOLTONS; sl++) ThisTank->botfire[sl] = 0;
+          	if(!e) return false;
+          	EntityRacetankType *rtp = (EntityRacetankType*)ThisTank->TypePtr;
+          	Vec3 tv;
+          	SubVec3(e->Position, ThisTank->Position, tv);
+          	float la = LengthVec3(tv);
+          	float wanta = atan2f(tv[0], tv[2]);
+          	float cura = ThisTank->turRot[1] + ThisTank->Rotation[1];
+          	float va = NormRot(wanta - cura);
+          	ThisTank->TurretSteer = std::min(std::max(va * 5.0f * (ThisTank->skill * 0.8f + 0.2f), -1.0f), 1.0f);
+          	//
+          	int los = -1;	//Line of sight is only worked out once, and only when some weapon is aimed.
+          	float skillf = 2.0f - ThisTank->skill;
+          	//
+          	//Main cannon.
+          	bool mainfire = false;
+          	if(rtp->type_fixedgun){	//Fixed to the hull: judge by how far the body is pointing off the target.
+          		float err = fabsf(NormRot(wanta - ThisTank->Rotation[1]));
+          		if(la < 70.0f && err < 1.2f && la * sinf(err) < (3.0f + 0.05f * la) * skillf){
+          			if(los < 0) los = CheckLineOfSight(e) ? 1 : 0;
+          			mainfire = (los == 1);
+          		}
+          	}else{
+          		Vec3 tv2;
+          		tv2[0] = sin(cura) * la;
+          		tv2[1] = 0;
+          		tv2[2] = cos(cura) * la;
+          		if(DistVec3(tv, tv2) < 7.0f * skillf){
+          			if(los < 0) los = CheckLineOfSight(e) ? 1 : 0;
+          			mainfire = (los == 1);
+          		}
+          	}
+          	//
+          	//Bolt-on weapons: each one judged by its own range and the way it points.
+          	for(int sl = 0; sl < NUM_BOLTONS; sl++){
+          		EntityBase *ew = tg.GetVW()->GetEntity(ThisTank->weaponslot[sl]);
+          		if(!ew) continue;
+          		if(sl == 3){	//Rear mounted (mines and the like): drop them while driving fast.
+          			ThisTank->botfire[sl] = (ThisTank->vh.LinearVelocity > 5.0f) ? 1 : 0;
+          			continue;
+          		}
+          		float range = 15.0f;
+          		CStr sProjName = ew->QueryString(ATT_WEAPON_PROJECTILE_TYPE);
+          		EntityTypeBase *ep = tg.GetVW()->FindEntityType("projectile", sProjName);
+          		if(ep) range = std::min(150.0f, std::max(range, ep->InterrogateFloat("Range") * ThisTank->skill));
+          		if(la >= range) continue;
+          		bool turretmount = (sl < NUM_TURRET_BOLTONS) && !(rtp->type_swivel && sl == 0);
+          		float heading = turretmount ? cura : ThisTank->Rotation[1];
+          		float err = fabsf(NormRot(wanta - heading));
+          		if(err < 1.2f && la * sinf(err) < 7.0f * skillf){
+          			if(los < 0) los = CheckLineOfSight(e) ? 1 : 0;
+          			ThisTank->botfire[sl] = (los == 1) ? 1 : 0;
+          		}
+          	}
+          	return mainfire;
+          }
+
+          '''
+          p = D + "TankAI.cpp"; s, crlf = load(p)
+          s = sub1(s, r"bool CTankAI::CheckFire\(\)\n\{.*?\n\}\n\n(?=void CTankAI::Think)", NEW.replace("\\", "\\\\") if False else NEW, "TankAI.cpp - separate fire decisions", flags=re.S)
+          save(p, s, crlf)
+          print("all bot fire patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
