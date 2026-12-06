@@ -2297,10 +2297,10 @@ jobs:
           open(p, "wb").write(s.encode("latin1"))
           PYEOF
 
-      - name: Smaller, condensed menu text (test)
+      - name: Smaller, condensed menu text
         shell: bash
         run: |
-          # TEST BUILD. Menu text is drawn at TMGuiScaleX (width, 0.45) by TMGuiScaleY (height, 0.55) of its size, so it is smaller and condensed;
+          # Menu text is drawn at TMGuiScaleX (width, 0.45) by TMGuiScaleY (height, 0.55) of its size, so it is smaller and condensed;
           # lists get more rows and columns in the same space, the tank selection screen is re-laid out, and the right column of the map selection screen is packed
           # closer so the full tank name and the skin line fit under it. Change the two numbers (1.0 = original) to taste.
           python - <<'PYEOF'
@@ -2361,6 +2361,51 @@ jobs:
           if crlf: s = s.replace("\n", "\r\n")
           open(p, "wb").write(s.encode("latin1"))
           print("all menu scale patches applied")
+          PYEOF
+
+
+      - name: Long list entries scroll when the mouse is over them
+        shell: bash
+        run: |
+          # Names wider than their list box are cut to the box (so they no longer run into the list next to it); hovering one scrolls the rest into view.
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/EntityGUI.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          crlf = "\r\n" in s
+          s = s.replace("\r\n", "\n")
+          old = '\t\t\te->SetString(ATT_TEXT_STRING, (le ? le->get() : ""));\n'
+          new = '''\t\t\tconst char *rowtxt = (le ? le->get() : "");
+          \t\t\t{	//Names longer than the box are cut to the box; while the mouse is over one it scrolls to show the rest.
+          \t\t\t\tstatic EntityGID hovgid = 0; static int hovrow = -1; static int hovt0 = 0;
+          \t\t\t\tstatic char clip[256];
+          \t\t\t\tint vis = std::max(4, width - TP->type_knobwidth), tl = (int)strlen(rowtxt);
+          \t\t\t\tif(tl > vis){
+          \t\t\t\t\tint off = 0;
+          \t\t\t\t\tfloat mx = VW->GetMouseX(), my = VW->GetMouseY();
+          \t\t\t\t\tif(mx >= Position[0] && mx < Position[0] + Rotation[0] * (float)vis && my >= t[1] && my < t[1] + Rotation[1]){
+          \t\t\t\t\t\tif(hovgid != GID || hovrow != i + oriscroll){ hovgid = GID; hovrow = i + oriscroll; hovt0 = VW->Time(); }
+          \t\t\t\t\t\tint extra = tl - vis;
+          \t\t\t\t\t\tint step = (VW->Time() - hovt0) / 120;	//About 8 characters a second, with a short pause at each end.
+          \t\t\t\t\t\tstep %= (extra + 16);
+          \t\t\t\t\t\toff = std::min(std::max(step - 8, 0), extra);
+          \t\t\t\t\t}else if(hovgid == GID && hovrow == i + oriscroll){
+          \t\t\t\t\t\thovrow = -1;	//Mouse left; start from the beginning next time.
+          \t\t\t\t\t}
+          \t\t\t\t\tint n = std::min(vis, (int)sizeof(clip) - 1);
+          \t\t\t\t\tmemcpy(clip, rowtxt + off, n); clip[n] = 0;
+          \t\t\t\t\trowtxt = clip;
+          \t\t\t\t}
+          \t\t\t}
+          \t\t\te->SetString(ATT_TEXT_STRING, rowtxt);
+          '''
+          c = s.count(old)
+          if c != 1: sys.exit("PATCH FAILED: listbox row text matched %d time(s), expected 1" % c)
+          s = s.replace(old, new)
+          print("ok: EntityGUI.cpp - list rows scroll on hover")
+          if crlf: s = s.replace("\n", "\r\n")
+          open(p, "wb").write(s.encode("latin1"))
+          print("all list scroll patches applied")
           PYEOF
 
 
