@@ -2010,6 +2010,83 @@ jobs:
           print("all knockback patches applied")
           PYEOF
 
+      - name: Faster turning for fixed-gun tanks, ammo pickup doubles fire rate
+        shell: bash
+        run: |
+          # Tank .ent: TurnScale = 1.8 (fixed-gun default). Pickup .ent: FireRateBonus = 30 (seconds; default for a plain ammo box, not the bolt-on refilling super box).
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^#define ATT_DAMAGESCALE\t0x7a940515\n", "\\0#define ATT_FIREBONUS\t0x7a940516\t//Set to a time in ms: doubles the fire rate for that long.\n", "EntityTank.h - ATT_FIREBONUS")
+          s = sub1(s, r"\tfloat type_knockback;[^\n]*\n", "\\0\tfloat type_turnscale;\t//Multiplies how hard the tracks turn the tank (TurnScale). Fixed-gun tanks default to 1.8.\n", "EntityTank.h - turn scale")
+          s = sub1(s, r"float steerang; unsigned int deathtime, wreckfiretime;", "float steerang; unsigned int deathtime, wreckfiretime, fireratebonusend;", "EntityTank.h - fire bonus timer")
+          s = sub1(s, r"(?m)^(\t)int type_ammoadd[^\n]*\n", "\\0\tfloat type_fireratebonus;\t//Seconds of double fire rate this pickup gives; defaults to 30 for a pickup that adds ammo but does not refill bolt-ons.\n", "EntityTank.h - pickup fire bonus")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\ttype_knockback = 0\.0f;\n", "\\0\ttype_turnscale = 1.0f;\n", "EntityRacetank.cpp - default turn scale")
+          s = sub1(s, r'type_knockback = 0\.0f; if\(cfg->FindKey\("knockback"\)\) cfg->GetFloatVal\(&type_knockback\);',
+                   '\\0 type_turnscale = type_fixedgun ? 1.8f : 1.0f; if(cfg->FindKey("turnscale")) cfg->GetFloatVal(&type_turnscale);', "EntityRacetank.cpp - TurnScale key")
+          s = sub1(s, r"deathtime = 0; wreckfiretime = 0;", "deathtime = 0; wreckfiretime = 0; fireratebonusend = 0;", "EntityRacetank.cpp - init timer")
+          s = sub1(s, r"\t\trtread = std::min\(std::max\(-1\.0f, rtread - Steer\), 1\.0f\);\n",
+           "\\0\t\tfloat ts = TP->type_turnscale;\t//Turning harder: push the two tracks further apart (may go past 1).\n"
+           "\t\tif(ts != 1.0f){\n"
+           "\t\t\tfloat dd = (ltread - rtread) * 0.5f * (ts - 1.0f);\n"
+           "\t\t\tfloat lim = std::max(ts, 1.0f);\n"
+           "\t\t\tltread = std::min(std::max(-lim, ltread + dd), lim);\n"
+           "\t\t\trtread = std::min(std::max(-lim, rtread - dd), lim);\n"
+           "\t\t}\n", "EntityRacetank.cpp - faster turning")
+          s = sub1(s, r"(?m)^\t//\n\t//Do Bauble\.//+\n",
+           "\tif(fireratebonusend > (unsigned int)VW->Time()) flag_fireratescale *= 2.0f;\t//Ammo pickup bonus.\n\\0", "EntityRacetank.cpp - apply the fire rate bonus")
+          s = sub1(s, r"if\(type == ATT_SKIN\)\{ skin = attr;",
+                   "if(type == ATT_FIREBONUS){ fireratebonusend = (unsigned int)VW->Time() + (unsigned int)attr; return true; } \\0", "EntityRacetank.cpp - SetInt for the bonus")
+          save(p, s, crlf)
+
+          p = D + "EntityTank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\ttype_ammoadd = 0;\n", "\\0\ttype_fireratebonus = -1.0f;\n", "EntityTank.cpp - default pickup bonus")
+          s = sub1(s, r'if\(cfg->FindKey\("ammoadd"\)\) cfg->GetIntVal\(&type_ammoadd\);', '\\0 if(cfg->FindKey("fireratebonus")) cfg->GetFloatVal(&type_fireratebonus);', "EntityTank.cpp - FireRateBonus key")
+          s = sub1(s, r"(\t+)collider->SetInt\(ATT_AMMO, collider->QueryInt\(ATT_AMMO\) \+ TP->type_ammoadd\);\n",
+           "\\0\t\t\t\t\t{ float frb = (TP->type_fireratebonus >= 0.0f) ? TP->type_fireratebonus : ((TP->type_ammoadd > 0 && TP->type_boltonammoadd <= 0.0f) ? 30.0f : 0.0f);\t//The plain ammo box (no bolt-on refill) doubles the fire rate for a while.\n"
+           "\t\t\t\t\t  if(frb > 0.0f) collider->SetInt(ATT_FIREBONUS, (int)(frb * 1000.0f)); }\n", "EntityTank.cpp - pickup gives the bonus")
+          save(p, s, crlf)
+          print("all turn speed and fire bonus patches applied")
+          PYEOF
+
+      - name: Skip the intro scenes
+        shell: bash
+        run: |
+          # Starts straight in the menu. Put BypassIntro = 0 in the game's config file to bring the intro back.
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/TankGame.cpp"
+          s = open(p, "rb").read().decode("latin1")
+          crlf = "\r\n" in s
+          s = s.replace("\r\n", "\n")
+          s, c = re.subn(r"(?m)^(\t)BypassIntro = 0;\n", "\\1BypassIntro = 1;\t//Skip the intro scenes and go straight to the menu (BypassIntro = 0 in the config file brings them back).\n", s)
+          if c != 1: sys.exit("PATCH FAILED: BypassIntro default matched %d time(s)" % c)
+          print("ok: TankGame.cpp - intro skipped by default")
+          if crlf: s = s.replace("\n", "\r\n")
+          open(p, "wb").write(s.encode("latin1"))
+          print("all intro patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
