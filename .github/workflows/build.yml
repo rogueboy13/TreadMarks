@@ -2301,7 +2301,8 @@ jobs:
         shell: bash
         run: |
           # TEST BUILD. Menu text is drawn at TMGuiScaleX (width, 0.45) by TMGuiScaleY (height, 0.55) of its size, so it is smaller and condensed;
-          # lists get more rows and columns in the same space and the tank selection screen is re-laid out. Change the two numbers (1.0 = original) to taste.
+          # lists get more rows and columns in the same space, the tank selection screen is re-laid out, and the right column of the map selection screen is packed
+          # closer so the full tank name and the skin line fit under it. Change the two numbers (1.0 = original) to taste.
           python - <<'PYEOF'
           import re, sys
           p = "src/game/TankGUI.cpp"
@@ -2337,6 +2338,26 @@ jobs:
           s = sub(s, r"CVec3\(\.05, \.58, 0\)", "CVec3(.05, .52, 0)", "TankGUI.cpp - name label", 1)
           s = sub(s, r"CVec3\(\.05 \+ \(\.025 \* TMGuiScaleX \* 6\.0\), \.58, 0\)", "CVec3(.05 + (.025 * TMGuiScaleX * 6.0), .52, 0)", "TankGUI.cpp - name edit", 1)
           s = sub(s, r"CVec3\(\.05, \.64, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\), skinstr", "CVec3(.05, .58, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1), skinstr", "TankGUI.cpp - skin line", 1)
+          # 5. Map selection screen: the right-hand column (Tank Types and below) is packed closer together, which makes room for the full tank name
+          #    on its own line with the skin line underneath it.
+          def move(s, old, new, what):
+              s, c = re.subn(old, lambda m: m.group(1) + new + m.group(2), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+          s = move(s, r"(CVec3\(\.55, )\.55(, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\),\s*tempstr, BID_Mirror)", ".535", "TankGUI.cpp - map screen: mirror row")
+          s = move(s, r"(CVec3\(\.55, )\.60(, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\),\s*tempstr, BID_NetJoins)", ".57", "TankGUI.cpp - map screen: joins row")
+          s = move(s, r"(CVec3\(\.55, )\.65(, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\),\s*Text\.Get\(TEXT_NUMTEAMS\))", ".605", "TankGUI.cpp - map screen: teams row")
+          s = move(s, r"(CVec3\(\.55 \+ \(\.025 \* TMGuiScaleX \* 13\.0\), )\.65(, 0\))", ".605", "TankGUI.cpp - map screen: teams edit")
+          s = move(s, r"(CVec3\(\.55, )\.70(, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\),\s*tempstr, BID_TeamScores)", ".64", "TankGUI.cpp - map screen: team scores row")
+          s = move(s, r"(CVec3\(\.55, )\.75(, 0\), CVec3\(\.025, \.05, 0\), CVec3\(1, 1, 1\),\s*tempstr, BID_TeamDamage)", ".675", "TankGUI.cpp - map screen: team damage row")
+          s = move(s, r"(CVec3\(\.55, )\.80(, 0\), CVec3\(\.02, \.04, 0\), CVec3\(1, 1, 1\), tempstr, BID_TeamTankTeam)", ".71", "TankGUI.cpp - map screen: team row")
+          s = move(s, r"(CVec3\()\.55, \.85(, 0\), CVec3\(\.02, \.04, 0\), CVec3\(1, 1, 1\), tempstr, BID_TeamTankType)", ".55, .745", "TankGUI.cpp - map screen: team tank row")
+          s = move(s, r"(CVec3\()\.84, \.85(, 0\), CVec3\(\.02, \.04, 0\), CVec3\(1, 1, 1\), tempstr, BID_TeamTankSkin)", ".55, .78", "TankGUI.cpp - map screen: team skin row")
+          s = move(s, r"(CVec3\()\.55, \.85(, 0\), CVec3\(\.02, \.04, 0\), CVec3\(1, 1, 1\), tempstr, BID_BotTankType)", ".55, .745", "TankGUI.cpp - map screen: bot tank row")
+          s = move(s, r"(CVec3\()\.84, \.85(, 0\), CVec3\(\.02, \.04, 0\), CVec3\(1, 1, 1\), tempstr, BID_BotTankSkin)", ".55, .78", "TankGUI.cpp - map screen: bot skin row")
+          s = move(s, r'(sprintf\(tempstr, "Tank: %\.)8(s", tn\.get\(\)\);)', "40", "TankGUI.cpp - map screen: full tank name")
+          s = move(s, r'(sprintf\(tempstr, "Bots: %\.)8(s", tn\.get\(\)\);)', "40", "TankGUI.cpp - map screen: full bot tank name")
           if crlf: s = s.replace("\n", "\r\n")
           open(p, "wb").write(s.encode("latin1"))
           print("all menu scale patches applied")
