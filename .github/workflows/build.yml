@@ -1931,6 +1931,49 @@ jobs:
           print("all bot fire patches applied")
           PYEOF
 
+      - name: Own textures for turret and gun
+        shell: bash
+        run: |
+          # Tank .ent: TurretTexture = textures/x.bmp and GunTexture = textures/y.bmp (optional; default is the body skin).
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub(s, pattern, repl, what, count=1):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s)
+              if c != count: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, count))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub(s, r"\tCStr wheeltexfile, treadtexfile;[^\n]*\n", "\\0\tCStr turrettexfile, guntexfile;\t//Optional own textures for the turret and the gun (TurretTexture, GunTexture).\n\tImageNode *turrettex, *guntex;\n", "EntityTank.h - turret and gun textures")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub(s, r"wheeltex = treadtex = NULL;", "\\0 turrettex = guntex = NULL;", "EntityRacetank.cpp - init", 2)
+          s = sub(s, r'if\(cfg->FindKey\("wheeltexture"\)\) cfg->GetStringVal\(wheeltexfile\);',
+                  '\\0\n\t\tif(cfg->FindKey("turrettexture")) cfg->GetStringVal(turrettexfile);\n\t\tif(cfg->FindKey("guntexture")) cfg->GetStringVal(guntexfile);', "EntityRacetank.cpp - TurretTexture / GunTexture keys")
+          s = sub(s, r"(?m)^(\t+)if\(treadtexfile\.len\(\) > 0\) treadtex = VW->GetImage\(treadtexfile, true\);\n",
+                  "\\0\t\tif(turrettexfile.len() > 0) turrettex = VW->GetImage(turrettexfile, true);\n\t\tif(guntexfile.len() > 0) guntex = VW->GetImage(guntexfile, true);\n", "EntityRacetank.cpp - load textures")
+          s = sub(s, r"\tif\(treadtexfile\.len\(\) > 0\) fl->FileCRC\(treadtexfile\);\n",
+                  "\\0\tif(turrettexfile.len() > 0) fl->FileCRC(turrettexfile);\n\tif(guntexfile.len() > 0) fl->FileCRC(guntexfile);\n", "EntityRacetank.cpp - file CRCs")
+          s = sub(s, r"turretmeshobj\.Configure\(texture, TP->turretmesh,", "turretmeshobj.Configure(TP->turrettex ? TP->turrettex : texture, TP->turretmesh,", "EntityRacetank.cpp - turret texture in game")
+          s = sub(s, r"gunmeshobj\.Configure\(texture, TP->gunmesh,", "gunmeshobj.Configure(TP->guntex ? TP->guntex : texture, TP->gunmesh,", "EntityRacetank.cpp - gun texture in game")
+          s = sub(s, r"turretmeshobj\.Configure\(dtex, RTP->turretmesh,", "turretmeshobj.Configure(RTP->turrettex ? RTP->turrettex : dtex, RTP->turretmesh,", "EntityRacetank.cpp - turret texture in the menu")
+          s = sub(s, r"gunmeshobj\.Configure\(dtex, RTP->gunmesh,", "gunmeshobj.Configure(RTP->guntex ? RTP->guntex : dtex, RTP->gunmesh,", "EntityRacetank.cpp - gun texture in the menu")
+          save(p, s, crlf)
+          print("all turret and gun texture patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
