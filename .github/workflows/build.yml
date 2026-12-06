@@ -1603,18 +1603,18 @@ jobs:
           D = "src/game/"
 
           p = D + "EntityTank.h"; s, crlf = load(p)
-          s = sub1(s, r"\tfloat steerangle;[^\n]*\n", "\\0\tint type_swivel;\t//1 = bolton 0 is fixed to the hull and bolton 1 turns in place on its own mount (no orbiting).\n", "EntityTank.h - swivel flag")
+          s = sub1(s, r"\tfloat steerangle;[^\n]*\n", "\\0\tint type_swivel;\t//Bit 1 = bolton 0 is fixed to the hull; bit 2 = bolton 1 turns in place on its own mount (no orbiting).\n", "EntityTank.h - swivel flag")
           save(p, s, crlf)
 
           p = D + "EntityRacetank.cpp"; s, crlf = load(p)
           s = sub1(s, r"(?m)^\tsteerangle = 30\.0f;\n", "\\0\ttype_swivel = 0;\n", "EntityRacetank.cpp - default off")
-          s = sub1(s, r'if\(cfg->FindKey\("steerangle"\)\) cfg->GetFloatVal\(&steerangle\);', '\\0 if(cfg->FindKey("swivelmount")) cfg->GetIntVal(&type_swivel);', "EntityRacetank.cpp - SwivelMount key")
+          s = sub1(s, r'if\(cfg->FindKey\("steerangle"\)\) cfg->GetFloatVal\(&steerangle\);', '\\0 if(cfg->FindKey("swivelmount")){ int sv = 0; cfg->GetIntVal(&sv); type_swivel = sv ? 3 : 0; } if(cfg->FindKey("fixbolton0")){ int fv = 0; cfg->GetIntVal(&fv); if(fv) type_swivel |= 1; } if(cfg->FindKey("inplacebolton1")){ int iv = 0; cfg->GetIntVal(&iv); if(iv) type_swivel |= 2; }', "EntityRacetank.cpp - SwivelMount key")
           s = sub1(s, r"Vec3MulMat43\(TP->type_bolton\[0\], turMat, tv2\);\n(\t+)e->SetPos\(tv2\);\n\t+Mat3ToRot3\(turMat, tv2\);",
-                   "Vec3MulMat43(TP->type_bolton[0], (TP->type_swivel ? fixMat : turMat), tv2);\n\\1e->SetPos(tv2);\n\\1Mat3ToRot3((TP->type_swivel ? fixMat : turMat), tv2);", "EntityRacetank.cpp - bauble on the fixed mount")
+                   "Vec3MulMat43(TP->type_bolton[0], ((TP->type_swivel & 1) ? fixMat : turMat), tv2);\n\\1e->SetPos(tv2);\n\\1Mat3ToRot3(((TP->type_swivel & 1) ? fixMat : turMat), tv2);", "EntityRacetank.cpp - bauble on the fixed mount")
           s = sub1(s, r"\t+Vec3MulMat43\(TP->type_bolton\[sl\], turMat, tv\);\n\t+Mat3ToRot3\(turMat, tr\);\n",
-                   "\t\t\t\t//SwivelMount: slot 0 never turns; slot 1 stays at its own mount point and only turns in place.\n"
-                   "\t\t\t\tVec3MulMat43(TP->type_bolton[sl], (TP->type_swivel ? fixMat : turMat), tv);\n"
-                   "\t\t\t\tMat3ToRot3((TP->type_swivel && sl == 0) ? fixMat : turMat, tr);\n", "EntityRacetank.cpp - weapon mounts")
+                   "\t\t\t\t//FixBolton0: slot 0 never turns. InPlaceBolton1: slot 1 stays at its own mount point and only turns in place.\n"
+                   "\t\t\t\tVec3MulMat43(TP->type_bolton[sl], (((sl == 0 && (TP->type_swivel & 1)) || (sl == 1 && (TP->type_swivel & 2))) ? fixMat : turMat), tv);\n"
+                   "\t\t\t\tMat3ToRot3(((TP->type_swivel & 1) && sl == 0) ? fixMat : turMat, tr);\n", "EntityRacetank.cpp - weapon mounts")
           save(p, s, crlf)
           print("all swivel patches applied")
           PYEOF
@@ -1914,7 +1914,7 @@ jobs:
           		EntityTypeBase *ep = tg.GetVW()->FindEntityType("projectile", sProjName);
           		if(ep) range = std::min(150.0f, std::max(range, ep->InterrogateFloat("Range") * ThisTank->skill));
           		if(la >= range) continue;
-          		bool turretmount = (sl < NUM_TURRET_BOLTONS) && !(rtp->type_swivel && sl == 0);
+          		bool turretmount = (sl < NUM_TURRET_BOLTONS) && !((rtp->type_swivel & 1) && sl == 0);
           		float heading = turretmount ? cura : ThisTank->Rotation[1];
           		float err = fabsf(NormRot(wanta - heading));
           		if(err < 1.2f && la * sinf(err) < 7.0f * skillf){
