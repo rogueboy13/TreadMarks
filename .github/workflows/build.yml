@@ -1974,6 +1974,42 @@ jobs:
           print("all turret and gun texture patches applied")
           PYEOF
 
+      - name: Knockback setting (every tank immune for now)
+        shell: bash
+        run: |
+          # Tank .ent: Knockback = 0 (immune) .. 1 (normal) .. 2 (extra). Testing: every tank defaults to 0. Ramming is not affected.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"\tfloat type_damagescale;[^\n]*\n", "\\0\tfloat type_knockback;\t//Multiplies the push this tank gets from shell hits (0 = immune). Testing: every tank defaults to 0.\n", "EntityTank.h - knockback member")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\ttype_damagescale = 1\.0f;\n", "\\0\ttype_knockback = 0.0f;\n", "EntityRacetank.cpp - default knockback")
+          s = sub1(s, r'if\(cfg->FindKey\("fixedgun"\)\) cfg->GetIntVal\(&type_fixedgun\);',
+                   '\\0 type_knockback = 0.0f; if(cfg->FindKey("knockback")) cfg->GetFloatVal(&type_knockback);', "EntityRacetank.cpp - Knockback key")
+          s = sub1(s, r"\tv = v \* 0\.9f \* col->Mass \* r;[^\n]*\n",
+                   "\\0\tif(CmpLower(col->TypePtr->cname, \"projectile\")) v *= ((EntityRacetankType*)TypePtr)->type_knockback;\t//Shell hits and blasts push less (or not at all).\n", "EntityRacetank.cpp - scale the push from shells")
+          save(p, s, crlf)
+          print("all knockback patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
