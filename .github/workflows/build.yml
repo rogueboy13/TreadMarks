@@ -2282,6 +2282,21 @@ jobs:
           print("all bot insignia patches applied")
           PYEOF
 
+      - name: Draw many more objects per frame (lots of bots)
+        shell: bash
+        run: |
+          # The renderer keeps fixed lists of 1024 objects per frame (solid, transparent, secondary, overlay) and silently drops the rest,
+          # so with dozens of tanks (each one is a hull, turret, gun, wheels, treads...) objects started to vanish. Make the lists much longer.
+          python - <<'PYEOF'
+          import re, sys
+          p = "src/game/Poly.h"
+          s = open(p, "rb").read().decode("latin1")
+          s, c = re.subn(r"(?m)^#define MAX_RENDEROBJ 1024", "#define MAX_RENDEROBJ 8192\t//Was 1024; the extra room is what keeps objects from vanishing with many bots.", s)
+          if c != 1: sys.exit("PATCH FAILED: MAX_RENDEROBJ matched %d time(s), expected 1" % c)
+          print("ok: Poly.h - MAX_RENDEROBJ raised to 8192")
+          open(p, "wb").write(s.encode("latin1"))
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
