@@ -2135,10 +2135,10 @@ jobs:
           print("all tumble patches applied")
           PYEOF
 
-      - name: TEST - shells go to the crosshair
+      - name: Shells go to the crosshair
         shell: bash
         run: |
-          # The player's main gun shell is aimed at the terrain or tank under the crosshair. One-off test.
+          # The player's main gun shell is aimed at the terrain or tank under the crosshair.
           python - <<'PYEOF'
           import re, sys
 
@@ -2237,6 +2237,48 @@ jobs:
            "\t\t\t\t}\n", "EntityRacetank.cpp - shells follow the crosshair")
           save(p, s, crlf)
           print("all aim point patches applied")
+          PYEOF
+
+      - name: Bots wear a random insignia
+        shell: bash
+        run: |
+          # Each computer opponent gets a random personal insignia (shown on its pennant).
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub(s, pattern, repl, what, count=1):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)).replace("\\1", m.group(1) if m.re.groups else ""), s)
+              if c != count: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, count))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+          p = D + "TankGame.h"; s, crlf = load(p)
+          s = sub(s, r"\tint EnumerateTeams\(\);[^\n]*\n", "\\0\tunsigned int RandBotInsignia();\t//Hash of a random personal (non-team) insignia, or 0 if there are none.\n", "TankGame.h - RandBotInsignia")
+          save(p, s, crlf)
+
+          p = D + "TankGame.cpp"; s, crlf = load(p)
+          s = sub(s, r"int CTankGame::EnumerateTeams\(\)\{",
+           "unsigned int CTankGame::RandBotInsignia(){\n"
+           "\tunsigned int list[256];\n"
+           "\tint n = 0, cookie = 0;\n"
+           "\tEntityTypeBase *et;\n"
+           "\twhile((cookie = VW.EnumEntityTypes(\"insignia\", &et, cookie)) && n < 256){\n"
+           "\t\tif(!et->InterrogateInt(\"team\")) list[n++] = et->thash;\n"
+           "\t}\n"
+           "\treturn n > 0 ? list[TMrandom() % n] : 0;\n"
+           "}\n\n\\0", "TankGame.cpp - RandBotInsignia")
+          s = sub(s, r"(?m)^(\t+)GameState\.NumAITanks\+\+;\n", "\\0\\1ent->SetInt(ATT_INSIGNIA2_HASH, RandBotInsignia());\t//Every bot wears a random personal insignia.\n", "TankGame.cpp - bots get an insignia", 2)
+          save(p, s, crlf)
+          print("all bot insignia patches applied")
           PYEOF
 
       - name: Install zlib (32-bit)
