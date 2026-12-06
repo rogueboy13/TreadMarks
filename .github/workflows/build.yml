@@ -2321,9 +2321,9 @@ jobs:
                   "static const float TMGuiScaleX = 0.45f;\t//Width of menu characters (1.0 = original); smaller than the height makes the font condensed.\n"
                   "static const float TMGuiScaleY = 0.55f;\t//Height of menu characters (1.0 = original).\n", "TankGUI.cpp - TMGuiScale", 1)
           s = sub(s, r"(?m)^(\t+)e = CTankGame::Get\(\)\.GetVW\(\)->AddEntity\(c, t, pos, rot, vel, id, flags, 0, 0\);\n",
-                  "\\1Vec3 rs; CopyVec3(rot, rs);\n"
-                  "\\1if(!strcmp(c, \"guibutton\") || !strcmp(c, \"guiedit\") || !strcmp(c, \"guilistbox\")){ rs[0] *= TMGuiScaleX; rs[1] *= TMGuiScaleY; }\n"
-                  "\\1e = CTankGame::Get().GetVW()->AddEntity(c, t, pos, rs, vel, id, flags, 0, 0);\n", "TankGUI.cpp - scale menu text", 1)
+                  "\\1Vec3 rs; float *rp = rot;\t//Some elements (mouse, backgrounds) have no rotation at all.\n"
+                  "\\1if(rot && (!strcmp(c, \"guibutton\") || !strcmp(c, \"guiedit\") || !strcmp(c, \"guilistbox\"))){ CopyVec3(rot, rs); rs[0] *= TMGuiScaleX; rs[1] *= TMGuiScaleY; rp = rs; }\n"
+                  "\\1e = CTankGame::Get().GetVW()->AddEntity(c, t, pos, rp, vel, id, flags, 0, 0);\n", "TankGUI.cpp - scale menu text", 1)
           # 2. Edit boxes sit after their label: the label is now narrower.
           s = sub(s, r"\(\.025 \* (\d+\.\d+)\)", "(.025 * TMGuiScaleX * \\1)", "TankGUI.cpp - edit box offsets", 7)
           # 3. Lists keep their footprint: more columns and rows. The tank list gets a wide box so long names fit.
