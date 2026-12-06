@@ -2087,6 +2087,54 @@ jobs:
           print("all intro patches applied")
           PYEOF
 
+      - name: TEST - tumbling (hull grabs the ground)
+        shell: bash
+        run: |
+          # Tank .ent: HullFriction = 4 (1 = off). Leaning over increases ground friction so tanks roll instead of sliding. One-off test.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), "\r\n" in s
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def sub1(s, pattern, repl, what):
+              s, c = re.subn(pattern, lambda m: repl.replace("\\0", m.group(0)), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          D = "src/game/"
+
+          p = D + "Physics.h"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\tfloat Friction;\n", "\\0\tfloat HullFriction;\t//Friction multiplier when the hull (not the tracks) is on the ground. 1 = off.\n", "Physics.h - HullFriction")
+          save(p, s, crlf)
+
+          p = D + "Physics.cpp"; s, crlf = load(p)
+          s = sub1(s, r"\tFriction = fric;// \* FRAC;\n", "\\0\tHullFriction = 1.0f;\n", "Physics.cpp - default")
+          s = sub1(s, r"(?m)^\tfloat fric = Friction \* scale \* InGroundBoost;\n",
+           "\\0\t//Tumbling: the more the tank leans over, the more its sides (and always its roof point) grab the ground.\n"
+           "\tfloat tiltgrip = std::min(std::max((0.8f - RotM[1][1]) / 0.5f, 0.0f), 1.0f);\n"
+           "\tfloat hullmul = 1.0f + (HullFriction - 1.0f) * tiltgrip;\n", "Physics.cpp - tilt based grip")
+          s = sub1(s, r"\t\t\t\t\tfloat fric2 = fric;\n", "\t\t\t\t\tfloat fric2 = fric * hullmul * ((i == 6) ? HullFriction : 1.0f);\n", "Physics.cpp - hull friction per point")
+          save(p, s, crlf)
+
+          p = D + "EntityTank.h"; s, crlf = load(p)
+          s = sub1(s, r"\tfloat type_turnscale;[^\n]*\n", "\\0\tfloat type_hullfriction;\t//Grip of the hull and roof on the ground, for tumbling (HullFriction). TEST build default 4.\n", "EntityTank.h - hull friction")
+          save(p, s, crlf)
+
+          p = D + "EntityRacetank.cpp"; s, crlf = load(p)
+          s = sub1(s, r"(?m)^\ttype_turnscale = 1\.0f;\n", "\\0\ttype_hullfriction = 4.0f;\n", "EntityRacetank.cpp - default")
+          s = sub1(s, r'if\(cfg->FindKey\("turnscale"\)\) cfg->GetFloatVal\(&type_turnscale\);', '\\0 if(cfg->FindKey("hullfriction")) cfg->GetFloatVal(&type_hullfriction);', "EntityRacetank.cpp - HullFriction key")
+          s = sub1(s, r"(?m)^\tvh\.SetFriction\(fric\);\n", "\\0\tvh.HullFriction = TP->type_hullfriction;\n", "EntityRacetank.cpp - give it to the physics")
+          save(p, s, crlf)
+          print("all tumble patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
