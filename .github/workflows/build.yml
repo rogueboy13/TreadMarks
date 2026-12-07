@@ -2627,7 +2627,7 @@ jobs:
           print("all camera and fade patches applied")
           PYEOF
 
-      - name: Smarter bots (movement styles, unstick, steep ground)
+      - name: Smarter bots (movement styles, unstick, steep ground, climbing power)
         shell: bash
         run: |
           # Smarter bots: a random movement style that depends on the weapon they hold (rush, circle, camp, flank), backing off and taking a run-up when stuck, and steering round ground that is too steep to climb.
@@ -2651,6 +2651,7 @@ jobs:
           # ---- TankAI.h: new bot memory
           p = "src/game/TankAI.h"
           s, crlf = load(p)
+          s = rep(s, "#define __TANKAI_H__\n", "#define __TANKAI_H__\n\n//How much extra power (1.0 = none) a bot gets while driving uphill, so it climbs like a player holding the throttle down.\n#define AI_CLIMB_POWER 1.7f\n", "TankAI.h - climb power")
           s = rep(s, "\tbool\t\t\tBackUpOK;\n",
            "\tbool\t\t\tBackUpOK;\n"
            "\t//Bot behavior: movement style, stuck recovery, steering round steep ground.\n"
@@ -2681,8 +2682,8 @@ jobs:
            "}\n", "TankAI.cpp - constructor")
 
           NEWFUNCS = r'''
-          //How steep a slope (rise over run) a bot will drive straight at. 1.0 = 45 degrees. Lower = bots keep away from hills more, higher = they try to climb more.
-          #define AI_MAX_SLOPE 1.0f
+          //How steep a slope (rise over run) a bot will drive straight at. 1.0 = 45 degrees, 1.5 = 56 degrees. Lower = bots keep away from hills more, higher = they try to climb more.
+          #define AI_MAX_SLOPE 1.5f
 
           static float AIHeight(float x, float z){
           	return CTankGame::Get().GetVW()->Map.FGetI(x, -z);
@@ -2791,8 +2792,8 @@ jobs:
           	}
           	if(!found){
           		if(AISlope(ThisTank->Position, want, std::min(15.0f, dl)) <= limit) return;
-          		static const float off[5] = {0.35f, 0.7f, 1.05f, 1.4f, 1.8f};
-          		for(int i = 0; i < 5 && !found; i++){
+          		static const float off[3] = {0.35f, 0.7f, 1.05f};	//Detours of up to 60 degrees only: further than that and the bot is just going back.
+          		for(int i = 0; i < 3 && !found; i++){
           			for(int k = 0; k < 2 && !found; k++){
           				float sgn = ((k == 0) == (avoidSide > 0.0f)) ? 1.0f : -1.0f;
           				float h = NormRot(want + sgn * off[i]);
@@ -2801,6 +2802,7 @@ jobs:
           		}
           		if(!found) return;	//Nothing better: drive on, the stuck handling will sort it out.
           	}
+          	BackUpOK = false;	//Never reverse along a detour.
           	ThisTank->ai_moveto[0] = ThisTank->Position[0] + sinf(hd) * 30.0f;
           	ThisTank->ai_moveto[1] = ThisTank->Position[1];
           	ThisTank->ai_moveto[2] = ThisTank->Position[2] + cosf(hd) * 30.0f;
@@ -2855,7 +2857,26 @@ jobs:
            "\tif(backoffTimer > 0){ ThisTank->Accel = -0.9f; ThisTank->Steer = 0.0f; }\t//Reverse out in a straight line.\n"
            "\telse if(runupTimer > 0) ThisTank->Accel = 1.0f - fabsf(ThisTank->Steer);\t//Full throttle for the run-up.\n"
            "\telse if(holdStill){ ThisTank->Accel = 0.0f; ThisTank->Steer = 0.0f; }\t//Camping: sit and shoot.\n"
+           "\t{\t//Going uphill: bots hold the throttle down (steering used to cut it) and get extra power, like a player pressing on.\n"
+           "\t\tThisTank->aiclimb = 0;\n"
+           "\t\tif(backoffTimer <= 0 && !holdStill && !(CTankGame::Get().GetVW()->GameMode() & GAMEMODE_RACE) && ThisTank->Accel >= 0.0f && AISlope(ThisTank->Position, ThisTank->Rotation[1], 6.0f) > 0.3f){\n"
+           "\t\t\tThisTank->aiclimb = 1;\n"
+           "\t\t\tThisTank->Accel = std::max(ThisTank->Accel, 0.95f * (1.0f - 0.5f * fabsf(ThisTank->Steer)));\n"
+           "\t\t}\n"
+           "\t}\n"
            "\tif(((EntityRacetankType*)ThisTank->TypePtr)->type_fixedgun){", "TankAI.cpp - driving overrides")
+
+          save(p, s, crlf)
+
+          # a bot's extra climbing power, and where it is applied
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = rep(s, "\tfloat ai_movespeed, ai_movetoradius;\n", "\tfloat ai_movespeed, ai_movetoradius;\n\tint aiclimb;\t//Set by the bot AI while it is driving uphill.\n", "EntityTank.h - aiclimb")
+          save(p, s, crlf)
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = rep(s, "vh.Config(1, accelspeed * boostmul * (health", "vh.Config(1, accelspeed * boostmul * (aiclimb ? AI_CLIMB_POWER : 1.0f) * (health", "EntityRacetank.cpp - bot climbing power")
+          s = rep(s, "\tautodrive = false;\n", "\tautodrive = false;\n\taiclimb = 0;\n", "EntityRacetank.cpp - aiclimb init")
           save(p, s, crlf)
           print("all bot AI patches applied")
           PYEOF
