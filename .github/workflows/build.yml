@@ -2456,10 +2456,10 @@ jobs:
           PYEOF
 
 
-      - name: Textures keep their alpha channel (test)
+      - name: Textures keep their alpha channel
         shell: bash
         run: |
-          # TEST BUILD. A 32-bit BMP texture whose alpha byte varies keeps its alpha: it is uploaded as RGBA and meshes using it skip pixels under 50% alpha,
+          # A 32-bit BMP texture whose alpha byte varies keeps its alpha: it is uploaded as RGBA and meshes using it skip pixels under 50% alpha,
           # even when the AlphaTest option is off. Opaque, 24-bit and constant-alpha (filler byte) textures are not touched. Do NOT use Transparent = 1 with these, that path squeezes the texture to 256 colors.
           python - <<'PYEOF'
           import re, sys
@@ -2520,6 +2520,111 @@ jobs:
           print("all alpha texture patches applied")
           PYEOF
 
+
+      - name: Camera slides in when terrain is in the way, tanks fade when close
+        shell: bash
+        run: |
+          # Camera: when terrain is in the way, slide in closer instead of tilting down. Tanks, their mounted weapons and baubles fade out as the camera gets close.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def rep(s, old, new, what):
+              c = s.count(old)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s.replace(old, new)
+
+          HELPER = ("\n//Opacity for things close to the camera: solid beyond 11 units, see-through (12%) at 7 units or less.\n"
+                    "static inline float TMCamFade(float cx, float cy, float cz, const float *p){\n"
+                    "\tfloat dx = cx - p[0], dy = cy - p[1], dz = cz - p[2];\n"
+                    "\tfloat t = (sqrtf(dx * dx + dy * dy + dz * dz) - 7.0f) / 4.0f;\n"
+                    "\tt = (t < 0.0f) ? 0.0f : ((t > 1.0f) ? 1.0f : t);\n"
+                    "\treturn 0.12f + 0.88f * t;\n"
+                    "}\n")
+
+          # 1. The camera.
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = rep(s, "\tconst float CosAngle = cos(angle);\n\twhile(fParam > -0.0005f)\n\t{\n",
+           "\tconst float CosAngle = cos(angle);\n"
+           "\t//Terrain in the way: first slide the camera in closer along the same line (same view angle) instead of tilting down.\n"
+           "\t//Only when even the closest spot is blocked do we fall back on the old tilt-down search below.\n"
+           "\tstatic float ZoomDist = 0.0f;\n"
+           "\tbool zoomok = false;\n"
+           "\t{\n"
+           "\t\tconst float lowdist = mincamdist - 5.0f;\n"
+           "\t\tfloat okdist = -1.0f;\n"
+           "\t\tfor(float zd = lowdist; zd <= maxcamdist + 0.0005f; zd += 0.075f){\n"
+           "\t\t\tC4Matrix zm, zr;\n"
+           "\t\t\tzr.make_rot(C3Vector(1.0f, 0.0f, 0.0f), -CameraPitch * RAD2DEG);\n"
+           "\t\t\tzm = zr * tmp3;\n"
+           "\t\t\tzm[3][0] = tmpPos[0] - SinAngle * zd;\n"
+           "\t\t\tzm[3][1] = tmpPos[1] + maxcamheight + (zd * -tan(CameraPitch));\n"
+           "\t\t\tzm[3][2] = tmpPos[2] - CosAngle * zd;\n"
+           "\t\t\tC3Point zl = botleft * zm, zrr = botright * zm, zc = botcenter * zm;\n"
+           "\t\t\tif(!PointsNotInTerrain(zl, zrr, zc)) break;\n"
+           "\t\t\tokdist = zd;\n"
+           "\t\t}\n"
+           "\t\tif(okdist >= lowdist){\n"
+           "\t\t\tif(ZoomDist <= 0.0f || okdist < ZoomDist) ZoomDist = okdist;\t//Zoom in right away,\n"
+           "\t\t\telse ZoomDist = std::min(okdist, ZoomDist + 14.0f * VW.FrameFrac());\t//and back out smoothly.\n"
+           "\t\t\tzoomok = true;\n"
+           "\t\t\tcamdist = ZoomDist;\n"
+           "\t\t\ttmpPitch = CameraPitch;\n"
+           "\t\t\tcamheight = maxcamheight;\n"
+           "\t\t\tcamheightdist = -tan(CameraPitch);\n"
+           "\t\t}else{\n"
+           "\t\t\tZoomDist = 0.0f;\n"
+           "\t\t}\n"
+           "\t}\n"
+           "\tif(!zoomok) while(fParam > -0.0005f)\n\t{\n", "TankGame.cpp - camera zooms in before tilting")
+          save(p, s, crlf)
+
+          # 2. Fade tanks near the camera.
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = rep(s, "#include \"BitPacking.h\"\n", "#include \"BitPacking.h\"\n" + HELPER, "EntityRacetank.cpp - fade helper")
+          s = rep(s, "\tint tankvis = 0;\n\tif(TP->mesh){\n\t\tmeshobj.Configure(texture, TP->mesh, tankMat, tankMat[3], rendflags, fade, TP->mesh->BndRad, TP->mesh->LodBias);\n",
+           "\tfloat camfade = TMCamFade(VW->Cam.x, VW->Cam.y, VW->Cam.z, Position);\n"
+           "\tif(camfade < 1.0f) trans = 1;\n"
+           "\tint tankvis = 0;\n\tif(TP->mesh){\n\t\tmeshobj.Configure(texture, TP->mesh, tankMat, tankMat[3], rendflags, fade * camfade, TP->mesh->BndRad, TP->mesh->LodBias);\n",
+           "EntityRacetank.cpp - hull fade")
+          s = rep(s, "rendflags, turretfade, TP->turretmesh->BndRad", "rendflags, turretfade * camfade, TP->turretmesh->BndRad", "EntityRacetank.cpp - turret fade")
+          s = rep(s, "rendflags, turretfade, TP->gunmesh->BndRad", "rendflags, turretfade * camfade, TP->gunmesh->BndRad", "EntityRacetank.cpp - gun fade")
+          s = rep(s, "\tDrawRunningGear(TP, rendflags, fade, trans, false, true);\n", "\tDrawRunningGear(TP, rendflags, fade * camfade, trans, false, true);\n", "EntityRacetank.cpp - running gear fade")
+          save(p, s, crlf)
+
+          # 3. Mounted weapons and baubles fade with the tank.
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = rep(s, "#include \"TextLine.hpp\"\n", "#include \"TextLine.hpp\"\n" + HELPER, "EntityTank.cpp - fade helper")
+          s = rep(s, "\tEntityMesh::Think();\n\tif(TP->secmesh){\n\t\t//\n\t\tVec3 secrotvel;\n",
+           "\tfloat fadesave = fade;\n"
+           "\tif(QueryInt(ATT_WEAPON_STATUS) != 0) fade *= TMCamFade(VW->Cam.x, VW->Cam.y, VW->Cam.z, Position);\t//Fade weapons mounted on a tank.\n"
+           "\tEntityMesh::Think();\n\tif(TP->secmesh){\n\t\t//\n\t\tVec3 secrotvel;\n", "EntityTank.cpp - weapon fade")
+          s = rep(s, "\t//Do xecondary entity.\n", "\tfade = fadesave;\n\t//Do xecondary entity.\n", "EntityTank.cpp - weapon fade restore")
+          s = rep(s, "\t\tmeshobj.Configure(TP->texture, TP->mesh, mat, mat[3], TP->type_rendflags, fade, TP->mesh->BndRad, TP->mesh->LodBias);\n\t\tVW->PolyRend->AddSolidObject(&meshobj);\n\t//\tVW->PolyRend->AddMeshMat(TP->mesh, mat, false, TP->rendflags, fade);\n",
+           "\t\tfloat bf = TMCamFade(VW->Cam.x, VW->Cam.y, VW->Cam.z, Position);\n"
+           "\t\tmeshobj.Configure(TP->texture, TP->mesh, mat, mat[3], TP->type_rendflags, fade * bf, TP->mesh->BndRad, TP->mesh->LodBias);\n"
+           "\t\tif(bf < 1.0f) VW->PolyRend->AddTransObject(&meshobj);\n\t\telse VW->PolyRend->AddSolidObject(&meshobj);\n"
+           "\t//\tVW->PolyRend->AddMeshMat(TP->mesh, mat, false, TP->rendflags, fade);\n", "EntityTank.cpp - bauble fade")
+          save(p, s, crlf)
+
+          # 4. Textures with real alpha: keep cutting at half opacity even while the tank itself is faded.
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = rep(s, "\t\t\tglAlphaFunc(GL_GREATER, 0.5f);\n\t\t\tcutout = true;\n", "\t\t\tglAlphaFunc(GL_GREATER, 0.5f * (opac < 1.0f ? opac : 1.0f));\t//Scaled so a faded mesh does not vanish.\n\t\t\tcutout = true;\n", "GLPolyRender.cpp - alpha cut follows opacity")
+          save(p, s, crlf)
+          print("all camera and fade patches applied")
+          PYEOF
 
       - name: Install zlib (32-bit)
         shell: pwsh
