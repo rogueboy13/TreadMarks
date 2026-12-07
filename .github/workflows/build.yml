@@ -2627,6 +2627,239 @@ jobs:
           print("all camera and fade patches applied")
           PYEOF
 
+      - name: Smarter bots (movement styles, unstick, steep ground)
+        shell: bash
+        run: |
+          # Smarter bots: a random movement style that depends on the weapon they hold (rush, circle, camp, flank), backing off and taking a run-up when stuck, and steering round ground that is too steep to climb.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def rep(s, old, new, what):
+              c = s.count(old)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s.replace(old, new)
+
+          # ---- TankAI.h: new bot memory
+          p = "src/game/TankAI.h"
+          s, crlf = load(p)
+          s = rep(s, "\tbool\t\t\tBackUpOK;\n",
+           "\tbool\t\t\tBackUpOK;\n"
+           "\t//Bot behavior: movement style, stuck recovery, steering round steep ground.\n"
+           "\tint\t\t\t\tstyle;\t\t\t//0 = rush, 1 = circle, 2 = camp, 3 = flank.\n"
+           "\tint\t\t\t\tstyleTimer, lastWeapSig;\n"
+           "\tfloat\t\t\torbitDir, ringScale;\n"
+           "\tbool\t\t\tholdStill;\n"
+           "\tint\t\t\t\tlosTimer;\n"
+           "\tbool\t\t\tlosCached;\n"
+           "\tint\t\t\t\tbackoffTimer, runupTimer, strictTimer, avoidTimer, stallAge, stallCount;\n"
+           "\tfloat\t\t\tavoidHeading, avoidSide;\n"
+           "\tVec3\t\t\tstallPos;\n"
+           "\tfloat WeaponRange();\n"
+           "\tvoid PickStyle();\n"
+           "\tvoid ApplyStyle(EntityBase *e);\n"
+           "\tvoid AvoidSteep();\n", "TankAI.h - bot memory")
+          save(p, s, crlf)
+
+          # ---- TankAI.cpp
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+
+          s = rep(s, "\tiAccumRethinkCountDown = 0;\n}\n",
+           "\tiAccumRethinkCountDown = 0;\n"
+           "\tstyle = 0; styleTimer = 0; lastWeapSig = -1; orbitDir = 1.0f; ringScale = 1.0f; holdStill = false; losTimer = 0; losCached = false;\n"
+           "\tbackoffTimer = runupTimer = strictTimer = avoidTimer = stallAge = stallCount = 0;\n"
+           "\tavoidHeading = 0.0f; avoidSide = 1.0f; ClearVec3(stallPos);\n"
+           "}\n", "TankAI.cpp - constructor")
+
+          NEWFUNCS = r'''
+          //How steep a slope (rise over run) a bot will drive straight at. 1.0 = 45 degrees. Lower = bots keep away from hills more, higher = they try to climb more.
+          #define AI_MAX_SLOPE 1.0f
+
+          static float AIHeight(float x, float z){
+          	return CTankGame::Get().GetVW()->Map.FGetI(x, -z);
+          }
+
+          //Steepest climb (rise over run) when driving from p along heading for dist units, sampled every 3 units.
+          static float AISlope(const float *p, float heading, float dist){
+          	float sx = sinf(heading), sz = cosf(heading);
+          	float prev = AIHeight(p[0], p[2]);
+          	float worst = -100.0f;
+          	for(float sd = 3.0f; sd <= dist + 0.01f; sd += 3.0f){
+          		float h = AIHeight(p[0] + sx * sd, p[2] + sz * sd);
+          		float sl = (h - prev) / 3.0f;
+          		if(sl > worst) worst = sl;
+          		prev = h;
+          	}
+          	return worst;
+          }
+
+          //How far the weapon the bot is holding reaches (the main gun counts as 45 when it has no bolt-on).
+          float CTankAI::WeaponRange()
+          {
+          	CTankGame &tg = CTankGame::Get();
+          	int sl = ThisTank->activeslot;
+          	if(sl < 0 || sl >= NUM_BOLTONS || sl == 3 || !ThisTank->weaponslot[sl]){
+          		sl = -1;
+          		for(int i = 0; i < NUM_BOLTONS; i++) if(i != 3 && ThisTank->weaponslot[i]){ sl = i; break; }
+          	}
+          	if(sl < 0) return 45.0f;
+          	EntityBase *ew = tg.GetVW()->GetEntity(ThisTank->weaponslot[sl]);
+          	if(!ew) return 45.0f;
+          	float range = 15.0f;
+          	CStr sProjName = ew->QueryString(ATT_WEAPON_PROJECTILE_TYPE);
+          	EntityTypeBase *ep = tg.GetVW()->FindEntityType("projectile", sProjName);
+          	if(ep) range = std::min(150.0f, std::max(range, ep->InterrogateFloat("Range")));
+          	return range;
+          }
+
+          //Pick a new movement style at random. Short range weapons (drills, flamers) mostly rush in, long range ones circle or camp.
+          void CTankAI::PickStyle()
+          {
+          	float r = WeaponRange();
+          	int w[4];	//Odds for rush, circle, camp, flank.
+          	if(r < 20.0f){ w[0] = 70; w[1] = 15; w[2] = 0; w[3] = 15; }
+          	else if(r > 60.0f){ w[0] = 15; w[1] = 35; w[2] = 30; w[3] = 20; }
+          	else { w[0] = 30; w[1] = 30; w[2] = 15; w[3] = 25; }
+          	int pick = (unsigned int)TMrandom() % (w[0] + w[1] + w[2] + w[3]);
+          	int sty = 0;
+          	while(sty < 3 && pick >= w[sty]){ pick -= w[sty]; sty++; }
+          	style = sty;
+          	styleTimer = 10000 + ((unsigned int)TMrandom() % 20000);	//Reroll every 10 to 30 seconds.
+          	orbitDir = (TMrandom() & 1) ? 1.0f : -1.0f;
+          	ringScale = 0.8f + (float)((unsigned int)TMrandom() % 100) * 0.005f;
+          }
+
+          //Changes where the bot drives to when it is going after an enemy, according to its style.
+          void CTankAI::ApplyStyle(EntityBase *e)
+          {
+          	holdStill = false;
+          	if(style == 0 || ((EntityRacetankType*)ThisTank->TypePtr)->type_fixedgun) return;	//Rushers, and tanks with a fixed gun, drive straight at the enemy.
+          	float range = WeaponRange();
+          	float dx = ThisTank->Position[0] - e->Position[0], dz = ThisTank->Position[2] - e->Position[2];
+          	float d = sqrtf(dx * dx + dz * dz);
+          	float R = std::min(45.0f, std::max(14.0f, range * 0.6f)) * ringScale;
+          	float bearing = atan2f(dx, dz);	//Direction from the enemy to us.
+          	if(style == 2){	//Camp: stop and shoot once in range and with a clear shot, otherwise keep closing in.
+          		float hold = std::min(70.0f, std::max(20.0f, range * 0.8f)) * ringScale;
+          		if(d < hold){
+          			if(losTimer <= 0){ losCached = CheckLineOfSight(e); losTimer = 400; }
+          			if(losCached) holdStill = true;
+          		}
+          		return;
+          	}
+          	float dir = orbitDir, ring = R;
+          	if(style == 3){	//Flank: circle the short way round to the enemy's back, then go in.
+          		float fd = NormRot(bearing - (e->Rotation[1] + PI));
+          		if(fabsf(fd) < 0.9f || d < R * 0.7f) return;
+          		dir = (fd > 0.0f) ? -1.0f : 1.0f;
+          		ring = R * 1.3f;
+          	}
+          	if(d > ring * 1.8f) return;	//Too far away to circle: close in first.
+          	float a = bearing + dir * 0.6f;	//A point on the ring a little way ahead of us, so we keep going round.
+          	ThisTank->ai_moveto[0] = e->Position[0] + sinf(a) * ring;
+          	ThisTank->ai_moveto[1] = ThisTank->Position[1];
+          	ThisTank->ai_moveto[2] = e->Position[2] + cosf(a) * ring;
+          	CopyVec3(ThisTank->ai_moveto, ThisTank->ai_moveto2);
+          }
+
+          //If the way to the destination climbs more steeply than the tank can manage, aim for the nearest direction that doesn't.
+          void CTankAI::AvoidSteep()
+          {
+          	float limit = AI_MAX_SLOPE;
+          	if(strictTimer > 0) limit *= 0.6f;	//Got stuck here before: stay away from steep ground for a while.
+          	if(runupTimer > 0) limit *= 1.8f;	//Taking a run-up: go straight at it.
+          	Vec3 dv;
+          	SubVec3(ThisTank->ai_moveto, ThisTank->Position, dv);
+          	dv[1] = 0.0f;
+          	float dl = LengthVec3(dv);
+          	if(dl < 8.0f) return;
+          	float want = atan2f(dv[0], dv[2]);
+          	float hd = want;
+          	bool found = false;
+          	if(avoidTimer > 0){	//Keep an earlier detour for a moment, so the bot does not flip back and forth.
+          		if(AISlope(ThisTank->Position, avoidHeading, 12.0f) <= limit){ hd = avoidHeading; found = true; }
+          		else avoidTimer = 0;
+          	}
+          	if(!found){
+          		if(AISlope(ThisTank->Position, want, std::min(15.0f, dl)) <= limit) return;
+          		static const float off[5] = {0.35f, 0.7f, 1.05f, 1.4f, 1.8f};
+          		for(int i = 0; i < 5 && !found; i++){
+          			for(int k = 0; k < 2 && !found; k++){
+          				float sgn = ((k == 0) == (avoidSide > 0.0f)) ? 1.0f : -1.0f;
+          				float h = NormRot(want + sgn * off[i]);
+          				if(AISlope(ThisTank->Position, h, 12.0f) <= limit){ hd = h; avoidHeading = h; avoidSide = sgn; avoidTimer = 1500; found = true; }
+          			}
+          		}
+          		if(!found) return;	//Nothing better: drive on, the stuck handling will sort it out.
+          	}
+          	ThisTank->ai_moveto[0] = ThisTank->Position[0] + sinf(hd) * 30.0f;
+          	ThisTank->ai_moveto[1] = ThisTank->Position[1];
+          	ThisTank->ai_moveto[2] = ThisTank->Position[2] + cosf(hd) * 30.0f;
+          	CopyVec3(ThisTank->ai_moveto, ThisTank->ai_moveto2);
+          }
+
+          '''
+          s = rep(s, "void CTankAI::SortPowerUps(EntityTankGod *egod)\n{", NEWFUNCS.lstrip("\n") + "void CTankAI::SortPowerUps(EntityTankGod *egod)\n{", "TankAI.cpp - new functions")
+
+          # destination: remember we are chasing an enemy, then style + steep ground steering
+          s = rep(s, "\t\tEntityBase *t = egod->ClosestFlag(ThisTank->Position, ThisTank->teamid, ThisTank->FlagEntity != 0);\n",
+                     "\t\tEntityBase *t = egod->ClosestFlag(ThisTank->Position, ThisTank->teamid, ThisTank->FlagEntity != 0);\n\t\tbool chasingnow = false;\n", "TankAI.cpp - chasing flag")
+          s = rep(s, "\t\t\t\tBackUpOK = false; // always face your enemy\n", "\t\t\t\tBackUpOK = false; // always face your enemy\n\t\t\t\tchasingnow = true;\n", "TankAI.cpp - chasing set")
+          s = rep(s, "\t\t\tThisTank->ai_movetoradius = 100.0f;\n\t\t}\n",
+           "\t\t\tThisTank->ai_movetoradius = 100.0f;\n"
+           "\t\t\tif(chasingnow) ApplyStyle(t); else holdStill = false;\n"
+           "\t\t\tAvoidSteep();\n"
+           "\t\t}\n", "TankAI.cpp - style and steep ground in destination")
+
+          # Think: timers, style pick
+          s = rep(s, "\tiAccumThinkInterval += msSinceLastThink;\n",
+           "\tiAccumThinkInterval += msSinceLastThink;\n"
+           "\t{\n"
+           "\t\tint ms = (int)msSinceLastThink;\n"
+           "\t\tbool wasback = backoffTimer > 0;\n"
+           "\t\tstyleTimer -= ms; losTimer -= ms; strictTimer = std::max(0, strictTimer - ms); avoidTimer = std::max(0, avoidTimer - ms);\n"
+           "\t\trunupTimer = std::max(0, runupTimer - ms); stallAge = std::max(0, stallAge - ms);\n"
+           "\t\tbackoffTimer = std::max(0, backoffTimer - ms);\n"
+           "\t\tif(wasback && backoffTimer == 0) runupTimer = 2000;\t//Backed off: now charge at it.\n"
+           "\t\tint sig = (ThisTank->activeslot >= 0 && ThisTank->activeslot < NUM_BOLTONS) ? ThisTank->weaponslot[ThisTank->activeslot] : 0;\n"
+           "\t\tif(styleTimer <= 0 || sig != lastWeapSig) PickStyle();\t//New style now and then, and whenever the weapon changes.\n"
+           "\t\tlastWeapSig = sig;\n"
+           "\t}\n", "TankAI.cpp - timers")
+
+          # stuck handling: first time back off and take a run-up, second time go round
+          s = rep(s, "\tif(DistVec3(ThisTank->lastpos1, ThisTank->lastpos2) < 0.5f && DistVec3(ThisTank->lastpos2, ThisTank->lastpos3) < 0.5f && CTankGame::Get().GetVW()->Time() > 10000 && fabsf(ThisTank->Steer) < 0.2f) \t//We is stuck.\n",
+           "\tif(DistVec3(ThisTank->lastpos1, ThisTank->lastpos2) < 0.5f && DistVec3(ThisTank->lastpos2, ThisTank->lastpos3) < 0.5f && CTankGame::Get().GetVW()->Time() > 10000 && fabsf(ThisTank->Steer) < 0.2f && !holdStill && backoffTimer <= 0 && runupTimer <= 0) \t//We is stuck.\n", "TankAI.cpp - stuck condition")
+          s = rep(s, "\t\tif(iAccumRethinkCountDown == 0)\n\t\t{\n/*\t\t\tThisTank->ai_moveto[0]",
+           "\t\tif(iAccumRethinkCountDown == 0)\n\t\t{\n"
+           "\t\t\tif(stallAge > 0 && DistVec3(stallPos, ThisTank->Position) < 20.0f) stallCount++; else stallCount = 1;\n"
+           "\t\t\tCopyVec3(ThisTank->Position, stallPos);\n"
+           "\t\t\tstallAge = 30000;\n"
+           "\t\t\tif(stallCount <= 1) backoffTimer = 1800;\t//First time stuck here: back off, then take a run-up.\n"
+           "\t\t\telse{\t//Stuck here again: go round it (the old sidestep), stay off steep ground for a while and try another style.\n"
+           "/*\t\t\tThisTank->ai_moveto[0]", "TankAI.cpp - stuck start")
+          s = rep(s, "\t\t\tThisTank->ai_movespeed = 0;\n\t\t\tiAccumRethinkCountDown = 3000;\n",
+           "\t\t\tThisTank->ai_movespeed = 0;\n\t\t\tiAccumRethinkCountDown = 3000;\n\t\t\tstrictTimer = 12000;\n\t\t\tPickStyle();\n\t\t\t}\n", "TankAI.cpp - stuck end")
+
+          # driving overrides
+          s = rep(s, "\tUpdateDriving(egod);\n\tif(((EntityRacetankType*)ThisTank->TypePtr)->type_fixedgun){",
+           "\tUpdateDriving(egod);\n"
+           "\tif(backoffTimer > 0){ ThisTank->Accel = -0.9f; ThisTank->Steer = 0.0f; }\t//Reverse out in a straight line.\n"
+           "\telse if(runupTimer > 0) ThisTank->Accel = 1.0f - fabsf(ThisTank->Steer);\t//Full throttle for the run-up.\n"
+           "\telse if(holdStill){ ThisTank->Accel = 0.0f; ThisTank->Steer = 0.0f; }\t//Camping: sit and shoot.\n"
+           "\tif(((EntityRacetankType*)ThisTank->TypePtr)->type_fixedgun){", "TankAI.cpp - driving overrides")
+          save(p, s, crlf)
+          print("all bot AI patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
