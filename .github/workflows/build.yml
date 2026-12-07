@@ -2456,6 +2456,70 @@ jobs:
           PYEOF
 
 
+      - name: Textures keep their alpha channel (test)
+        shell: bash
+        run: |
+          # TEST BUILD. A 32-bit BMP texture with see-through pixels now keeps its alpha: it is uploaded as RGBA and meshes using it skip pixels under 50% alpha,
+          # even when the AlphaTest option is off. Opaque and 24-bit textures are not touched. Do NOT use Transparent = 1 with these, that path squeezes the texture to 256 colors.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def rep(s, pattern, new, what):
+              s, c = re.subn(pattern, lambda m: new.replace("\\0", m.group(0)), s)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s
+
+          # 1. A flag on an image that carries real alpha.
+          p = "src/game/Image.h"
+          s, crlf = load(p)
+          s = rep(s, r"#define BFLAG_HFLIPPED[^\n]*\n",
+                  "\\0//Set on a texture whose 32-bit BMP has real alpha (some pixels not fully opaque).\n#define BFLAG_TRUEALPHA\t\t0x800\n",
+                  "Image.h - BFLAG_TRUEALPHA")
+          save(p, s, crlf)
+
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          # 2. Upload: a 32-bit texture with any pixel that is not fully opaque keeps its alpha.
+          s = rep(s, r"(\t+)unsigned char \*src, \*dst, alpha = \(\(\*node\)\[m\]\.BPP\(\) == 32 \? 1 : 0\);\n",
+                  "\\0\t\t\t\t\tbool hasalpha = false;\n", "GLPolyRender.cpp - alpha detection variable")
+          s = rep(s, r"\t\t\t\t\t\t\t\tdst\[3\] = src\[3\];\n",
+                  "\\0\t\t\t\t\t\t\t\tif(src[3] != 255) hasalpha = true;\n", "GLPolyRender.cpp - alpha detection")
+          old = "\t\t\t\t\t\t\tdst += 4;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t}else{\t//Handle 8-bit bitmap.\n"
+          if s.count(old) != 1: sys.exit("PATCH FAILED: upload end matched %d time(s), expected 1" % s.count(old))
+          s = s.replace(old, "\t\t\t\t\t\t\tdst += 4;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n"
+              "\t\t\t\t\tif(hasalpha){\t//Real alpha in the file: keep it (RGBA, not compressed) and tell the mesh renderer.\n"
+              "\t\t\t\t\t\tformat = GL_RGBA;\n"
+              "\t\t\t\t\t\t(*node)[m].flags |= BFLAG_TRUEALPHA;\n"
+              "\t\t\t\t\t}else{\n"
+              "\t\t\t\t\t\t(*node)[m].flags &= ~BFLAG_TRUEALPHA;\n"
+              "\t\t\t\t\t}\n"
+              "\t\t\t\t}else{\t//Handle 8-bit bitmap.\n")
+          print("ok: GLPolyRender.cpp - keep alpha on upload")
+          # 3. Mesh drawing: cut out transparent texels of textures with real alpha.
+          s = rep(s, r"\t\t//Environment mapping setup\.\n",
+                  "\t\tbool cutout = false;\n"
+                  "\t\tif(thismesh->Texture && (thismesh->Texture->flags & BFLAG_TRUEALPHA) && !AlphaTestOn){\t//Texture has real alpha: drop see-through texels even when the alpha test option is off.\n"
+                  "\t\t\tglEnable(GL_ALPHA_TEST);\n"
+                  "\t\t\tglAlphaFunc(GL_GREATER, 0.5f);\n"
+                  "\t\t\tcutout = true;\n"
+                  "\t\t}\n"
+                  "\\0", "GLPolyRender.cpp - alpha test for textures with alpha")
+          s = rep(s, r"\t\tif\(flags & MESH_DISABLE_CULL\) glEnable\(GL_CULL_FACE\);\t//Turn it back on\.\n",
+                  "\\0\t\tif(cutout) glDisable(GL_ALPHA_TEST);\n", "GLPolyRender.cpp - alpha test off again")
+          save(p, s, crlf)
+          print("all alpha texture patches applied")
+          PYEOF
+
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
