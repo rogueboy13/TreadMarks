@@ -2560,7 +2560,7 @@ jobs:
            "\tstatic float ZoomDist = 0.0f;\n"
            "\tbool zoomok = false;\n"
            "\t{\n"
-           "\t\tconst float lowdist = mincamdist - 5.0f;\n"
+           "\t\tconst float lowdist = 0.25f;\t//Almost on top of the tank if a wall is right behind it.\n"
            "\t\tfloat okdist = -1.0f;\n"
            "\t\tfor(float zd = lowdist; zd <= maxcamdist + 0.0005f; zd += 0.075f){\n"
            "\t\t\tC4Matrix zm, zr;\n"
