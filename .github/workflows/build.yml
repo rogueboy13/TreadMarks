@@ -2682,8 +2682,8 @@ jobs:
            "}\n", "TankAI.cpp - constructor")
 
           NEWFUNCS = r'''
-          //How steep a slope (rise over run) a bot will drive straight at. 1.0 = 45 degrees, 1.5 = 56 degrees. Lower = bots keep away from hills more, higher = they try to climb more.
-          #define AI_MAX_SLOPE 1.5f
+          //How steep a slope (rise over run) a bot will drive straight at. 1.0 = 45 degrees, 3.7 = 75 degrees. Lower = bots keep away from hills more, higher = they try to climb more.
+          #define AI_MAX_SLOPE 3.7f
 
           static float AIHeight(float x, float z){
           	return CTankGame::Get().GetVW()->Map.FGetI(x, -z);
@@ -2879,6 +2879,114 @@ jobs:
           s = rep(s, "\tautodrive = false;\n", "\tautodrive = false;\n\taiclimb = 0;\n", "EntityRacetank.cpp - aiclimb init")
           save(p, s, crlf)
           print("all bot AI patches applied")
+          PYEOF
+
+      - name: Capture the flag bots (attackers and defenders)
+        shell: bash
+        run: |
+          # Capture the flag bots: about 20% of each team's bots (at least one) are attackers who only go for the enemy flag and escort a teammate who has it. The rest are defenders that roam and fight like in other modes, and only go for their own flag when it is stolen or dropped.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def rep(s, old, new, what):
+              c = s.count(old)
+              if c != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, c))
+              print("ok:", what)
+              return s.replace(old, new)
+
+          p = "src/game/TankAI.h"
+          s, crlf = load(p)
+          s = rep(s, "\tvoid AvoidSteep();\n",
+           "\tvoid AvoidSteep();\n"
+           "\tint\t\t\t\troleTimer;\n"
+           "\tbool\t\t\troleCached;\n"
+           "\tbool IsAttacker(EntityTankGod *egod);\n"
+           "\tEntityBase *CtfTarget(EntityTankGod *egod, EntityBase *t, bool &escort);\n", "TankAI.h - CTF roles")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = rep(s, "\tavoidHeading = 0.0f; avoidSide = 1.0f; ClearVec3(stallPos);\n", "\tavoidHeading = 0.0f; avoidSide = 1.0f; ClearVec3(stallPos);\n\troleTimer = 0; roleCached = false;\n", "TankAI.cpp - role init")
+          s = rep(s, "stallAge = std::max(0, stallAge - ms);\n", "stallAge = std::max(0, stallAge - ms); roleTimer -= ms;\n", "TankAI.cpp - role timer")
+
+          FUNCS = r'''//Roles in capture the flag: the bots of a team are ranked by id and the first 20% (rounded up, so at least one) are attackers.
+          bool CTankAI::IsAttacker(EntityTankGod *egod)
+          {
+          	if(roleTimer > 0) return roleCached;
+          	roleTimer = 2000;
+          	int n = 0, before = 0;
+          	for(Target *tg = egod->TgtHead.NextLink(); tg; tg = tg->NextLink()){
+          		if(tg->Human || tg->teamid != ThisTank->teamid) continue;
+          		n++;
+          		if(tg->gid < ThisTank->GID) before++;
+          	}
+          	roleCached = (before < (n + 4) / 5);
+          	return roleCached;
+          }
+
+          //Decides which flag (or flag carrier) a bot goes for. t is what the old logic picked. Returns NULL to fall back on the normal roaming and fighting.
+          EntityBase *CTankAI::CtfTarget(EntityTankGod *egod, EntityBase *t, bool &escort)
+          {
+          	CTankGame &tg = CTankGame::Get();
+          	if(!(tg.GetSettings()->TeamPlay && tg.GetSettings()->TeamScores && tg.GetNumTeams() > 1)) return t;
+          	VoxelWorld *vw = tg.GetVW();
+          	bool hasflags = false;
+          	EntityBase *carrier = NULL, *bestflag = NULL;
+          	float bestd = 9999999.0f;
+          	for(PowerUp *pow = egod->PowHead.NextLink(); pow; pow = pow->NextLink()){
+          		EntityBase *ent = vw->GetEntity(pow->gid);
+          		if(!ent || !CmpLower(ent->TypePtr->InterrogateString("cname"), "flag")) continue;
+          		hasflags = true;
+          		int fteam = ent->QueryInt(ATT_TEAMID);
+          		if(fteam == ThisTank->teamid) continue;
+          		int ti = -1;
+          		tg.TeamIndexFromHash(fteam, &ti);
+          		if(tg.GetNumTeams() <= ti) continue;
+          		int holder = ent->QueryInt(ATT_WEAPON_STATUS);
+          		if(holder){
+          			EntityBase *h = vw->GetEntity(holder);
+          			if(h && h != ThisTank && h->QueryInt(ATT_TEAMID) == ThisTank->teamid) carrier = h;	//A teammate has the enemy flag.
+          		}else{
+          			float dd = DistVec3(ent->Position, ThisTank->Position);
+          			if(dd < bestd){ bestd = dd; bestflag = ent; }
+          		}
+          	}
+          	if(!hasflags || ThisTank->FlagEntity != 0) return t;	//No flags, or we carry one: take it home as before.
+          	if(IsAttacker(egod)){
+          		if(carrier){
+          			TargetNode *en = TargetList.Head();
+          			if(en && en->priority < 20.0f) return NULL;	//An enemy is right here: deal with it first.
+          			escort = true;
+          			return carrier;
+          		}
+          		return bestflag;	//Always after the enemy flag, whatever happens to our own.
+          	}
+          	if(t && t->QueryInt(ATT_TEAMID) == ThisTank->teamid) return t;	//Defender: only our own flag, when it is stolen or dropped.
+          	return NULL;
+          }
+
+          '''
+          s = rep(s, "void CTankAI::SortPowerUps(EntityTankGod *egod)\n{", FUNCS + "void CTankAI::SortPowerUps(EntityTankGod *egod)\n{", "TankAI.cpp - CTF functions")
+          s = rep(s, "\t\tbool chasingnow = false;\n", "\t\tbool chasingnow = false;\n\t\tbool escorting = false;\n\t\tt = CtfTarget(egod, t, escorting);\n", "TankAI.cpp - use CTF roles")
+          s = rep(s, "\t\t\tif(chasingnow) ApplyStyle(t); else holdStill = false;\n",
+           "\t\t\tif(escorting){\t//Stay close to the flag carrier, spread out round it.\n"
+           "\t\t\t\tfloat ea = (float)(ThisTank->GID % 97) * 2.4f;\n"
+           "\t\t\t\tThisTank->ai_moveto[0] = t->Position[0] + sinf(ea) * 8.0f;\n"
+           "\t\t\t\tThisTank->ai_moveto[2] = t->Position[2] + cosf(ea) * 8.0f;\n"
+           "\t\t\t\tCopyVec3(ThisTank->ai_moveto, ThisTank->ai_moveto2);\n"
+           "\t\t\t\tThisTank->ai_movespeed = 1.0f;\n"
+           "\t\t\t}\n"
+           "\t\t\tif(chasingnow) ApplyStyle(t); else holdStill = false;\n", "TankAI.cpp - escort")
+          save(p, s, crlf)
+          print("all CTF bot patches applied")
           PYEOF
 
       - name: Install zlib (32-bit)
