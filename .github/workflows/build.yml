@@ -3057,6 +3057,88 @@ jobs:
           print("all balance patches applied")
           PYEOF
 
+      - name: Random bot tanks respect the chosen skin number
+        shell: bash
+        run: |
+          # Computer opponents: with the tank set to Random, a chosen skin number only picks tanks that have that skin.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def rep(s, old, new, what, count=1):
+              c = s.count(old)
+              if c != count: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, count))
+              print("ok:", what)
+              return s.replace(old, new)
+
+          p = "src/game/TankGame.h"
+          s, crlf = load(p)
+          s = rep(s, "\tCStr RandTankType();\t//Chooses a random tank type, taking into account the type limiting variable.\n",
+           "\tCStr RandTankType();\t//Chooses a random tank type, taking into account the type limiting variable.\n"
+           "\tCStr RandTankTypeWithSkin(int skin);\t//Same, but only tanks that have this skin (0 based, -1 = any).\n"
+           "", "TankGame.h - declarations")
+          s = rep(s, "\tTankInfo\t\tGetTankType(const int iTank) {return TankTypes[iTank];}\n", "\tTankInfo\t\tGetTankType(const int iTank) {return TankTypes[iTank];}\n\tint MaxTankSkins();\t//The most skins any tank type has.\n", "TankGame.h - public declaration")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          FUNCS = r'''int CTankGame::MaxTankSkins(){
+          	int m = 1;
+          	for(int i = 0; i < NumTankTypes; i++){
+          		EntityTypeBase *t = VW.FindEntityType("racetank", TankTypes[i].type);
+          		if(t) m = std::max(m, t->InterrogateInt("numskins"));
+          	}
+          	return m;
+          }
+
+          CStr CTankGame::RandTankTypeWithSkin(int skin){
+          	if(skin < 0) return RandTankType();
+          	int n = 0, pick = -1;
+          	for(int pass = 0; pass < 2; pass++){
+          		int k = 0;
+          		for(int i = 0; i < NumTankTypes; i++){
+          			if(!(GameSettings.LimitTankTypes == 0 || (GameSettings.LimitTankTypes == 1 && TankTypes[i].liquid == 0) || (GameSettings.LimitTankTypes > 1 && TankTypes[i].liquid))) continue;
+          			EntityTypeBase *t = VW.FindEntityType("racetank", TankTypes[i].type);
+          			if(!t || t->InterrogateInt("numskins") <= skin) continue;	//This tank does not have that skin.
+          			if(pass == 1 && k == pick) return TankTypes[i].type;
+          			k++;
+          		}
+          		if(pass == 0){
+          			if(k == 0) return RandTankType();	//No tank has it: any tank.
+          			n = k;
+          			pick = (int)((unsigned int)TMrandom() % (unsigned int)n);
+          		}
+          	}
+          	return RandTankType();
+          }
+
+          '''
+          s = rep(s, "bool CTankGame::StartGame(){\n", FUNCS + "bool CTankGame::StartGame(){\n", "TankGame.cpp - functions")
+          s = rep(s, ": ((aiTeamPre < 0 && GameSettings.BotTank.len() > 0 && VW.FindEntityType(\"racetank\", GameSettings.BotTank)) ? GameSettings.BotTank : RandTankType()), NULL, NULL, NULL, 0, 0, 0, 0);",
+           ": ((aiTeamPre < 0 && GameSettings.BotTank.len() > 0 && VW.FindEntityType(\"racetank\", GameSettings.BotTank)) ? GameSettings.BotTank : RandTankTypeWithSkin((aiTeamPre >= 0 && aiTeamPre < MaxTeams) ? GameSettings.TeamSkin[aiTeamPre] : GameSettings.BotSkin)), NULL, NULL, NULL, 0, 0, 0, 0);",
+           "TankGame.cpp - random tank with the chosen skin", 2)
+          s = rep(s, "(aiTeamPre < 0 && GameSettings.BotTank.len() > 0 ? GameSettings.BotSkin : -1)", "(aiTeamPre < 0 ? GameSettings.BotSkin : -1)", "TankGame.cpp - skin also applies to random tanks", 2)
+          save(p, s, crlf)
+
+          p = "src/game/TankGUI.cpp"
+          s, crlf = load(p)
+          s = rep(s, "\t\tint nsk = tet ? tet->InterrogateInt(\"numskins\") : 1;\n\t\tint sk = tg.GetSettings()->TeamSkin[ts] + 1;", "\t\tint nsk = tet ? tet->InterrogateInt(\"numskins\") : tg.MaxTankSkins();\n\t\tint sk = tg.GetSettings()->TeamSkin[ts] + 1;", "TankGUI.cpp - team skin button")
+          s = rep(s, "\t\tif(sk >= nsk || !tet) sk = -1;\n", "\t\tif(sk >= nsk) sk = -1;\n", "TankGUI.cpp - team skin cycle")
+          s = rep(s, "\t\tint bnsk = bet ? bet->InterrogateInt(\"numskins\") : 1;\n\t\tint bsk = ", "\t\tint bnsk = bet ? bet->InterrogateInt(\"numskins\") : tg.MaxTankSkins();\n\t\tint bsk = ", "TankGUI.cpp - bot skin button")
+          s = rep(s, "\t\tif(bsk >= bnsk || !bet) bsk = -1;\n", "\t\tif(bsk >= bnsk) bsk = -1;\n", "TankGUI.cpp - bot skin cycle")
+          s = rep(s, "\t\t\tint nsk = tet ? tet->InterrogateInt(\"numskins\") : 1;\n\t\t\tif(tg.GetSettings()->TeamSkin[ts] >= nsk)", "\t\t\tint nsk = tet ? tet->InterrogateInt(\"numskins\") : tg.MaxTankSkins();\n\t\t\tif(tg.GetSettings()->TeamSkin[ts] >= nsk)", "TankGUI.cpp - team skin label")
+          s = rep(s, "\t\t\tint bnsk = bet ? bet->InterrogateInt(\"numskins\") : 1;\n\t\t\tif(!bet){", "\t\t\tint bnsk = bet ? bet->InterrogateInt(\"numskins\") : tg.MaxTankSkins();\n\t\t\tif(!bet){", "TankGUI.cpp - bot skin label")
+          save(p, s, crlf)
+          print("all skin patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
