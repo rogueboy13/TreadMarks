@@ -2989,10 +2989,10 @@ jobs:
           print("all CTF bot patches applied")
           PYEOF
 
-      - name: Spawn protection and no auto-fire from the next bolt-on
+      - name: Spawn protection, bots respect it, no auto-fire from the next bolt-on
         shell: bash
         run: |
-          # Balance: 3 seconds of spawn protection (the tank turns see-through), and an empty bolt-on weapon no longer hands a held fire button over to the next weapon.
+          # Balance: 5 seconds of spawn protection (the tank turns see-through) that ends as soon as it fires, bots that never shoot at protected tanks (and half of them wait out their own protection), and an empty bolt-on weapon no longer hands a held fire button over to the next weapon.
           python - <<'PYEOF'
           import re, sys
 
@@ -3015,21 +3015,34 @@ jobs:
           s = rep(s, "\tint aiclimb;\t//Set by the bot AI while it is driving uphill.\n",
            "\tint aiclimb;\t//Set by the bot AI while it is driving uphill.\n"
            "\tfloat invuln;\t//Seconds of spawn protection left.\n"
+           "\tint botpatient;\t//Bots: 1 = wait out the spawn protection before shooting.\n"
            "\tint fireblock;\t//Set when the held weapon runs dry: the next weapon does not fire until the fire button is let go and pressed again.\n", "EntityTank.h - spawn protection and fire block")
           save(p, s, crlf)
 
           p = "src/game/EntityRacetank.cpp"
           s, crlf = load(p)
-          s = rep(s, "\taiclimb = 0;\n", "\taiclimb = 0;\n\tinvuln = 0.0f;\n\tfireblock = 0;\n", "EntityRacetank.cpp - init")
-          s = rep(s, "\t\thealth = 1.0f;\n\t\tammo = 0;\n\t\tturretattached = 1;\n", "\t\thealth = 1.0f;\n\t\tinvuln = (attr == 1) ? 3.0f : 0.0f;\t//Spawn protection.\n\t\tammo = 0;\n\t\tturretattached = 1;\n", "EntityRacetank.cpp - protection on respawn")
+          s = rep(s, "\taiclimb = 0;\n", "\taiclimb = 0;\n\tinvuln = 0.0f;\n\tbotpatient = 0;\n\tfireblock = 0;\n", "EntityRacetank.cpp - init")
+          s = rep(s, "\t\thealth = 1.0f;\n\t\tammo = 0;\n\t\tturretattached = 1;\n", "\t\thealth = 1.0f;\n\t\tinvuln = (attr == 1) ? 5.0f : 0.0f;\t//Spawn protection, lost as soon as the tank fires.\n\t\tbotpatient = (int)(TMrandom() & 1);\t//Bots: half shoot straight away, half wait it out.\n\t\tammo = 0;\n\t\tturretattached = 1;\n", "EntityRacetank.cpp - protection on respawn")
           s = rep(s, "\thealth = std::max(0.0f, std::min(1.0f, health));\n", "\thealth = std::max(0.0f, std::min(1.0f, health));\n\tif(invuln > 0.0f) invuln = std::max(0.0f, invuln - VW->FrameFrac());\n", "EntityRacetank.cpp - protection timer")
           s = rep(s, "\t\thealth -= (damage / MAX(0.01f, armor * flag_armorscale)) * (-t * (factor - 1.0f) + 1.0f);\n\t\tif(damage > 0.0f){",
            "\t\tif(invuln <= 0.0f) health -= (damage / MAX(0.01f, armor * flag_armorscale)) * (-t * (factor - 1.0f) + 1.0f);\n\t\tif(damage > 0.0f && invuln <= 0.0f){", "EntityRacetank.cpp - no damage while protected")
           s = rep(s, "\tfloat camfade = TMCamFade(VW->Cam.x, VW->Cam.y, VW->Cam.z, Position);\n", "\tfloat camfade = TMCamFade(VW->Cam.x, VW->Cam.y, VW->Cam.z, Position);\n\tif(invuln > 0.0f) camfade *= 0.35f;\t//Protected tanks are see-through.\n", "EntityRacetank.cpp - see-through while protected")
           s = rep(s, "\t//Bolt-On Weapons (one per mount point; only the selected one fires).\n\t{\n", "\t//Bolt-On Weapons (one per mount point; only the selected one fires).\n\t{\n\t\tif(!Fire2) fireblock = 0;\n", "EntityRacetank.cpp - fire block reset")
-          s = rep(s, "we->SetInt(ATT_FIRE, botctl ? botfire[sl] : ((sl == activeslot) ? Fire2 : 0));", "we->SetInt(ATT_FIRE, botctl ? botfire[sl] : ((sl == activeslot && !fireblock) ? Fire2 : 0));", "EntityRacetank.cpp - fire block")
+          s = rep(s, "we->SetInt(ATT_FIRE, botctl ? botfire[sl] : ((sl == activeslot) ? Fire2 : 0));", "int fi = botctl ? botfire[sl] : ((sl == activeslot && !fireblock) ? Fire2 : 0); we->SetInt(ATT_FIRE, fi); if(fi && invuln > 0.0f){ int dtf = (int)VW->Time() - (int)we->QueryInt(ATT_WEAPON_LASTFIRETIME); if(dtf >= 0 && dtf < 150) invuln = 0.0f; }", "EntityRacetank.cpp - fire block, and firing a bolt-on ends protection")
+          s = rep(s, "\t\t\t\tlastfiretime = VW->Time();\n\t\t\t\tammo--;\n", "\t\t\t\tlastfiretime = VW->Time();\n\t\t\t\tammo--;\n\t\t\t\tinvuln = 0.0f;\t//Firing ends spawn protection.\n", "EntityRacetank.cpp - main gun ends protection")
           s = rep(s, "for(int sl = 0; sl < NUM_BOLTONS; sl++) if(weaponslot[sl]){ activeslot = sl; break; }\n\t\t}\n\t\tweaponentity = weaponslot[activeslot];",
            "for(int sl = 0; sl < NUM_BOLTONS; sl++) if(weaponslot[sl]){ if(activeslot != sl && Fire2) fireblock = 1; activeslot = sl; break; }\t//Weapon ran out while firing: stop until the button is pressed again.\n\t\t}\n\t\tweaponentity = weaponslot[activeslot];", "EntityRacetank.cpp - fire block on switch")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = rep(s, "\tThisTank->TurretSteer = std::min(std::max(va * 5.0f * (ThisTank->skill * 0.8f + 0.2f), -1.0f), 1.0f);\n",
+           "\tThisTank->TurretSteer = std::min(std::max(va * 5.0f * (ThisTank->skill * 0.8f + 0.2f), -1.0f), 1.0f);\n"
+           "\tif(ThisTank->invuln > 0.0f && ThisTank->botpatient) return false;\t//Patient bots wait out their spawn protection.\n"
+           "\tif(((EntityRacetank*)e)->invuln > 0.0f) return false;\t//Never shoot at a protected tank.\n", "TankAI.cpp - no shooting at protected tanks")
+          s = rep(s, "\t\t\tfloat fPriority = (Distance * (1.0f - Dot)) + (Distance * Dot);\n",
+           "\t\t\tfloat fPriority = (Distance * (1.0f - Dot)) + (Distance * Dot);\n"
+           "\t\t\t{ EntityBase *te = CTankGame::Get().GetVW()->GetEntity(tmpTarget->gid); if(te && ((EntityRacetank*)te)->invuln > 0.0f) fPriority += 100000.0f; }\t//Protected tanks come last.\n", "TankAI.cpp - protected tanks are the last target")
           save(p, s, crlf)
 
           p = "src/game/EntityTank.cpp"
