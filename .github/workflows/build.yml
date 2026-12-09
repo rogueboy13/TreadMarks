@@ -3352,11 +3352,12 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
-      - name: Buildings (20 hits, smoke, sink, solid boxes for the shape)
+      - name: Buildings (20 hits, smoke, sink, solid walls)
         shell: bash
         run: |
           # A map building: class = building. Takes 'hits' shots (default 20), smokes more as it weakens, then sinks and goes away.
-          # Its solid shape is invisible boxes (class = bldgbox) listed as Box0 = cx cy cz hx hy hz in the building's .ent.
+          # Its walls are real terrain while it stands (Foot0 = x0 z0 x1 z1 top in the .ent raises the height map) and invisible boxes (class = bldgbox,
+          # Box0 = cx cy cz hx hy hz) take the shell hits.
           python - <<'PYEOF'
           import re, sys
 
@@ -3372,7 +3373,8 @@ jobs:
               if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
               return s.replace(old, new)
 
-          HDR = r'''//
+          HDR = r'''#include <vector>
+          //
           //BUILDING superclass, derived from MESH.  A map building that takes hits, smokes, then sinks into the ground and goes away.
           //Its solid shape is a set of invisible BLDGBOX boxes (Box0 .. Box31 in the .ent: centre x y z, half size x y z, relative to the building).
           class EntityBuildingType : public EntityMeshType {
@@ -3380,7 +3382,8 @@ jobs:
           public:
           	float type_hits, type_sinktime;
           	CStr type_smoke, type_deathexplo;
-          	int type_nbox, type_nparts;
+          	int type_nbox, type_nparts, type_nfoot;
+          	float type_foot[32][5];	//Footprints raised in the height map so tanks cannot drive through: x0 z0 x1 z1 top (relative to the building).
           	float type_box[32][6];
           	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...
           public:
@@ -3395,11 +3398,15 @@ jobs:
           	int state, lasthit, msincesmoke, nbox, nparts;
           	bool spawned;
           	EntityGID boxes[32], parts[16];
+          	int nfoot, fx[32], fy[32], fw[32], fh[32];
+          	std::vector<unsigned char> saved[32];
           public:
           	EntityBuilding(EntityTypeBase *et, Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
           	bool Think();
           	void Hit(EntityBase *collider, Vec3 colpnt);
           	void Smoke(float x, float y, float z);
+          	void RaiseGround();
+          	void RestoreGround();
           };
           class EntityBldgBoxType : public EntityMeshType {
           public:
@@ -3426,6 +3433,7 @@ jobs:
           	type_deathexplo = "firebig";
           	type_nbox = 0;
           	type_nparts = 0;
+          	type_nfoot = 0;
           	if(cfg){
           		if(cfg->FindKey("hits")) cfg->GetFloatVal(&type_hits);
           		if(cfg->FindKey("sinktime")) cfg->GetFloatVal(&type_sinktime);
@@ -3433,6 +3441,9 @@ jobs:
           		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);
           		for(int i = 0; i < 32; i++){
           			if(cfg->FindKey("Box" + String(i)) && cfg->GetFloatVals(&type_box[type_nbox][0], 6)) type_nbox++;
+          		}
+          		for(int i = 0; i < 32; i++){
+          			if(cfg->FindKey("Foot" + String(i)) && cfg->GetFloatVals(&type_foot[type_nfoot][0], 5)) type_nfoot++;
           		}
           		for(int i = 0; i < 16; i++){
           			if(cfg->FindKey("Part" + String(i)) && cfg->GetStringVal(type_part[type_nparts])) type_nparts++;
@@ -3475,6 +3486,7 @@ jobs:
           	msincesmoke = 0;
           	nbox = 0;
           	nparts = 0;
+          	nfoot = 0;
           	spawned = false;
           	for(int i = 0; i < 32; i++) boxes[i] = 0;
           	for(int i = 0; i < 16; i++) parts[i] = 0;
@@ -3483,6 +3495,32 @@ jobs:
           	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
           	Vec3 p = {x, y, z};
           	VW->AddEntity("explo", TP->type_smoke, p, NULL, NULL, 0, 0, 0, 0);
+          }
+          void EntityBuilding::RaiseGround(){
+          	//Raise the height map under the walls, so tanks meet real terrain instead of a soft entity push.
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	for(int i = 0; i < TP->type_nfoot && nfoot < 32; i++){
+          		float *f = TP->type_foot[i];
+          		float xa = Position[0] + f[0], xb = Position[0] + f[2];
+          		float ya = -(Position[2] + f[3]), yb = -(Position[2] + f[1]);	//World z is minus the map row.
+          		int x0 = (int)ceilf(xa), x1 = (int)floorf(xb), y0 = (int)ceilf(ya), y1 = (int)floorf(yb);
+          		if(x1 < x0) x0 = x1 = (int)floorf((xa + xb) * 0.5f + 0.5f);
+          		if(y1 < y0) y0 = y1 = (int)floorf((ya + yb) * 0.5f + 0.5f);
+          		int w = std::min(x1 - x0 + 1, 96), h = std::min(y1 - y0 + 1, 96);
+          		int raw = (int)((Position[1] + f[4]) * 4.0f + 0.5f);
+          		raw = std::min(255, std::max(0, raw));
+          		saved[nfoot].assign(w * h, 0);
+          		fx[nfoot] = x0; fy[nfoot] = y0; fw[nfoot] = w; fh[nfoot] = h;
+          		VW->HeightRect(x0, y0, w, h, 0, &saved[nfoot][0], raw);
+          		nfoot++;
+          	}
+          }
+          void EntityBuilding::RestoreGround(){
+          	for(int i = nfoot - 1; i >= 0; i--){	//Backwards, so overlapping footprints put the oldest heights back last.
+          		VW->HeightRect(fx[i], fy[i], fw[i], fh[i], 1, &saved[i][0], 0);
+          		saved[i].clear();
+          	}
+          	nfoot = 0;
           }
           void EntityBuilding::Hit(EntityBase *collider, Vec3 colpnt){
           	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
@@ -3497,6 +3535,7 @@ jobs:
           		state = 1;
           		sinktimer = 0.0f;
           		starty = Position[1];
+          		RestoreGround();
           		for(int i = 0; i < nbox; i++){	//The walls stop being solid as it falls.
           			EntityBase *b = VW->GetEntity(boxes[i]);
           			if(b) b->Remove();
@@ -3524,6 +3563,7 @@ jobs:
           				break;
           			}
           		}
+          		RaiseGround();
           		for(int i = 0; i < TP->type_nparts && nparts < 16; i++){
           			EntityBase *b = VW->AddEntity("mesh", TP->type_part[i], Position, NULL, NULL, 0, 0, 0, ADDENTITY_NONET);
           			if(b) parts[nparts++] = b->GID;
@@ -3600,6 +3640,40 @@ jobs:
           }
 
           '''
+          VWC = r'''//Raises (mode 0) the height map cells of a rectangle to at least raw (quarter metres), remembering the old values in store (w * h bytes),
+          //or puts them back (mode 1). Used by buildings, which make their walls real terrain while standing.
+          void VoxelWorld::HeightRect(int x, int y, int w, int h, int mode, unsigned char *store, int raw){
+          	if(!Map.Width() || !Map.Height() || w <= 0 || h <= 0 || !store) return;
+          	int i = 0;
+          	for(int yy = y; yy < y + h; yy++){
+          		for(int xx = x; xx < x + w; xx++, i++){
+          			if(mode == 0){
+          				int old = (int)Map.GetHwrap(xx, yy);
+          				store[i] = (unsigned char)old;
+          				if(raw > old) Map.SetHwrap(xx, yy, raw);
+          			}else{
+          				Map.SetHwrap(xx, yy, (int)store[i]);
+          			}
+          		}
+          	}
+          	int x1 = x - 1, y1 = y - 1, x2 = x + w + 1, y2 = y + h + 1;
+          	Map.TextureLight32(Eco, MAXTERTEX, x1, y1, x2, y2);
+          	Map.UpdateTextures(x1, y1, x2 - x1, y2 - y1);
+          	Map.MapLod(x1, y1, x2 - x1, y2 - y1);
+          	float rad = (float)std::max(w, h) * 0.5f + 3.0f, radsquare = rad * rad;
+          	float fx = (float)(Map.WrapX(x + w / 2)), fy = -(float)(Map.WrapY(y + h / 2));
+          	EntityBase *ent;
+          	for(int g = 0; g < ENTITY_GROUPS; g++){
+          		ent = EntHead[g].NextLink();
+          		while(ent){
+          			float dx = ent->Position[0] - fx;
+          			float dy = ent->Position[2] - fy;
+          			if(dx * dx + dy * dy < radsquare) ent->TerrainModified();
+          			ent = ent->NextLink();
+          		}
+          	}
+          }
+          '''
 
           p = "src/game/EntityTank.h"
           s, crlf = load(p)
@@ -3617,6 +3691,18 @@ jobs:
           s = once(s, old, IMPL + old, "EntityTank.cpp bauble banner")
           save(p, s, crlf)
           print("ok: EntityTank.cpp - building classes")
+
+          p = "src/game/VoxelWorld.h"
+          s, crlf = load(p)
+          old = "\tint Crater(int cx, int cy, float radius, float depth, float scorch);\t//Propogates to clients.\n"
+          s = once(s, old, old + "\tvoid HeightRect(int x, int y, int w, int h, int mode, unsigned char *store, int raw);\t//Raise / restore height map cells (buildings).\n", "VoxelWorld.h Crater decl")
+          save(p, s, crlf)
+          p = "src/game/VoxelWorld.cpp"
+          s, crlf = load(p)
+          old = "int VoxelWorld::PackPosition(BitPackEngine &bpe, const Vec3 pos, int bits){\n"
+          s = once(s, old, VWC + old, "VoxelWorld.cpp PackPosition")
+          save(p, s, crlf)
+          print("ok: VoxelWorld - HeightRect")
 
           import os
           d = "Resources/entities/Mesh"
