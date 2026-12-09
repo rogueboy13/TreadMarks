@@ -3352,6 +3352,277 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Buildings (20 hits, smoke, sink, solid boxes for the shape)
+        shell: bash
+        run: |
+          # A map building: class = building. Takes 'hits' shots (default 20), smokes more as it weakens, then sinks and goes away.
+          # Its solid shape is invisible boxes (class = bldgbox) listed as Box0 = cx cy cz hx hy hz in the building's .ent.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          HDR = r'''//
+          //BUILDING superclass, derived from MESH.  A map building that takes hits, smokes, then sinks into the ground and goes away.
+          //Its solid shape is a set of invisible BLDGBOX boxes (Box0 .. Box31 in the .ent: centre x y z, half size x y z, relative to the building).
+          class EntityBuildingType : public EntityMeshType {
+          friend class EntityBuilding;
+          public:
+          	float type_hits, type_sinktime;
+          	CStr type_smoke, type_deathexplo;
+          	int type_nbox, type_nparts;
+          	float type_box[32][6];
+          	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...
+          public:
+          	EntityBuildingType(ConfigFile *cfg, const char *c, const char *t);
+          	EntityBase *CreateEntity(Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
+          	bool CacheResources();
+          	void ListResources(FileCRCList *fl);
+          };
+          class EntityBuilding : public EntityMesh {
+          public:
+          	float health, sinktimer, starty;
+          	int state, lasthit, msincesmoke, nbox, nparts;
+          	bool spawned;
+          	EntityGID boxes[32], parts[16];
+          public:
+          	EntityBuilding(EntityTypeBase *et, Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
+          	bool Think();
+          	void Hit(EntityBase *collider, Vec3 colpnt);
+          	void Smoke(float x, float y, float z);
+          };
+          class EntityBldgBoxType : public EntityMeshType {
+          public:
+          	EntityBldgBoxType(ConfigFile *cfg, const char *c, const char *t);
+          	EntityBase *CreateEntity(Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
+          };
+          class EntityBldgBox : public EntityMesh {
+          public:
+          	EntityGID parent;
+          public:
+          	EntityBldgBox(EntityTypeBase *et, Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
+          	bool CollisionWith(EntityBase *collider, Vec3 colpnt);
+          };
+
+          '''
+          IMPL = r'''//******************************************************************
+          //**  Building Entity  --  Derived Class
+          //******************************************************************
+          EntityBuildingType::EntityBuildingType(ConfigFile *cfg, const char *c, const char *t) :
+          	EntityMeshType(cfg, c, t){
+          	type_hits = 20.0f;
+          	type_sinktime = 4.0f;
+          	type_smoke = "smokebig";
+          	type_deathexplo = "firebig";
+          	type_nbox = 0;
+          	type_nparts = 0;
+          	if(cfg){
+          		if(cfg->FindKey("hits")) cfg->GetFloatVal(&type_hits);
+          		if(cfg->FindKey("sinktime")) cfg->GetFloatVal(&type_sinktime);
+          		if(cfg->FindKey("smoke")) cfg->GetStringVal(type_smoke);
+          		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);
+          		for(int i = 0; i < 32; i++){
+          			if(cfg->FindKey("Box" + String(i)) && cfg->GetFloatVals(&type_box[type_nbox][0], 6)) type_nbox++;
+          		}
+          		for(int i = 0; i < 16; i++){
+          			if(cfg->FindKey("Part" + String(i)) && cfg->GetStringVal(type_part[type_nparts])) type_nparts++;
+          		}
+          	}
+          	type_collide = false;	//Only the boxes are solid.
+          	Transitory = false;
+          }
+          EntityBase *EntityBuildingType::CreateEntity(Vec3 Pos, Rot3 Rot, Vec3 Vel, int id, int flags){
+          	return new EntityBuilding(this, Pos, Rot, Vel, id, flags);
+          }
+          bool EntityBuildingType::CacheResources(){
+          	if(!ResCached){
+          		if(EntityMeshType::CacheResources()){
+          			VW->CacheResources("explo", type_smoke);
+          			VW->CacheResources("explo", type_deathexplo);
+          			VW->CacheResources("bldgbox", "bldgbox");
+          			for(int i = 0; i < type_nparts; i++) VW->CacheResources("mesh", type_part[i]);
+          		}
+          	}
+          	return ResCached;
+          }
+          void EntityBuildingType::ListResources(FileCRCList *fl){
+          	if (ResListed) return;
+          	EntityMeshType::ListResources(fl);
+          	VW->ListResources("explo", type_smoke);
+          	VW->ListResources("explo", type_deathexplo);
+          	VW->ListResources("bldgbox", "bldgbox");
+          	for(int i = 0; i < type_nparts; i++) VW->ListResources("mesh", type_part[i]);
+          }
+          EntityBuilding::EntityBuilding(EntityTypeBase *et, Vec3 Pos, Rot3 Rot, Vec3 Vel, int id, int flags) :
+          	EntityMesh(et, Pos, Rot, Vel, id, flags){
+          	EntityBuildingType *TP = (EntityBuildingType*)et;
+          	CanCollide = false;
+          	health = TP->type_hits;
+          	sinktimer = 0.0f;
+          	starty = 0.0f;
+          	state = 0;
+          	lasthit = -1000;
+          	msincesmoke = 0;
+          	nbox = 0;
+          	nparts = 0;
+          	spawned = false;
+          	for(int i = 0; i < 32; i++) boxes[i] = 0;
+          	for(int i = 0; i < 16; i++) parts[i] = 0;
+          }
+          void EntityBuilding::Smoke(float x, float y, float z){
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	Vec3 p = {x, y, z};
+          	VW->AddEntity("explo", TP->type_smoke, p, NULL, NULL, 0, 0, 0, 0);
+          }
+          void EntityBuilding::Hit(EntityBase *collider, Vec3 colpnt){
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	if(state != 0 || !collider) return;
+          	if(collider->QueryFloat(ATT_DAMAGE) <= 0.0f) return;	//Only weapons count, not tanks bumping into it.
+          	int now = VW->Time();
+          	if(abs(now - lasthit) < 60) return;	//One shot and its blast count once.
+          	lasthit = now;
+          	health -= 1.0f;
+          	Smoke(colpnt[0], colpnt[1], colpnt[2]);
+          	if(health <= 0.0f){
+          		state = 1;
+          		sinktimer = 0.0f;
+          		starty = Position[1];
+          		for(int i = 0; i < nbox; i++){	//The walls stop being solid as it falls.
+          			EntityBase *b = VW->GetEntity(boxes[i]);
+          			if(b) b->Remove();
+          			boxes[i] = 0;
+          		}
+          		float h = TP->mesh ? TP->mesh->BndMax[1] : 6.0f;
+          		Vec3 p = {Position[0], Position[1] + h * 0.5f, Position[2]};
+          		VW->AddEntity("explo", TP->type_deathexplo, p, NULL, NULL, 0, 0, 0, ADDENTITY_FORCENET);
+          	}
+          }
+          bool EntityBuilding::Think(){
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	if(!TP->mesh) return false;
+          	if(!spawned){
+          		spawned = true;
+          		for(int i = 0; i < TP->type_nbox && nbox < 32; i++){
+          			Vec3 p = {Position[0] + TP->type_box[i][0], Position[1] + TP->type_box[i][1], Position[2] + TP->type_box[i][2]};
+          			Vec3 hs = {TP->type_box[i][3], TP->type_box[i][4], TP->type_box[i][5]};
+          			EntityBase *b = VW->AddEntity("bldgbox", "bldgbox", p, NULL, hs, 0, 0, 0, ADDENTITY_NONET);
+          			if(b){
+          				((EntityBldgBox*)b)->parent = GID;
+          				boxes[nbox++] = b->GID;
+          			}
+          		}
+          		for(int i = 0; i < TP->type_nparts && nparts < 16; i++){
+          			EntityBase *b = VW->AddEntity("mesh", TP->type_part[i], Position, NULL, NULL, 0, 0, 0, ADDENTITY_NONET);
+          			if(b) parts[nparts++] = b->GID;
+          		}
+          	}
+          	for(int i = 0; i < nparts; i++){	//Extra meshes follow the building down.
+          		EntityBase *b = VW->GetEntity(parts[i]);
+          		if(b) b->SetPos(Position);
+          	}
+          	int ms = VW->FrameTime();
+          	msincesmoke += ms;
+          	float height = TP->mesh->BndMax[1];
+          	if(state == 0){
+          		float frac = health / std::max(1.0f, TP->type_hits);
+          		if(frac < 0.75f){	//Smokes more as it gets weaker.
+          			int interval = (int)(300 + 1400 * frac);
+          			if(msincesmoke > interval){
+          				msincesmoke = 0;
+          				float rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX;
+          				Smoke(Position[0] + TP->mesh->BndMin[0] + (TP->mesh->BndMax[0] - TP->mesh->BndMin[0]) * rx,
+          					Position[1] + height * (0.6f + 0.4f * frac),
+          					Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz);
+          			}
+          		}
+          	}else{
+          		sinktimer += VW->FrameFrac();
+          		float t = sinktimer / std::max(0.5f, TP->type_sinktime);
+          		if(t >= 1.0f){
+          			for(int i = 0; i < nparts; i++){
+          				EntityBase *b = VW->GetEntity(parts[i]);
+          				if(b) b->Remove();
+          			}
+          			Remove();
+          			return false;
+          		}
+          		Position[1] = starty - (height + 1.0f) * t * t;	//Slowly at first, then faster.
+          		if(msincesmoke > 250){
+          			msincesmoke = 0;
+          			float rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX;
+          			Smoke(Position[0] + TP->mesh->BndMin[0] + (TP->mesh->BndMax[0] - TP->mesh->BndMin[0]) * rx,
+          				starty + 0.5f,
+          				Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz);
+          		}
+          	}
+          	return EntityMesh::Think();
+          }
+          //Invisible solid box that belongs to a building.
+          EntityBldgBoxType::EntityBldgBoxType(ConfigFile *cfg, const char *c, const char *t) :
+          	EntityMeshType(cfg, c, t){
+          	type_collide = true;
+          	Transitory = false;
+          }
+          EntityBase *EntityBldgBoxType::CreateEntity(Vec3 Pos, Rot3 Rot, Vec3 Vel, int id, int flags){
+          	return new EntityBldgBox(this, Pos, Rot, Vel, id, flags);
+          }
+          EntityBldgBox::EntityBldgBox(EntityTypeBase *et, Vec3 Pos, Rot3 Rot, Vec3 Vel, int id, int flags) :
+          	EntityMesh(et, Pos, Rot, Vel, id, flags){
+          	CanCollide = true;
+          	parent = 0;
+          	for(int i = 0; i < 3; i++){	//The half sizes arrive in the velocity.
+          		float h = (Vel != NULL) ? fabsf(Vel[i]) : 1.0f;
+          		BoundMin[i] = -h;
+          		BoundMax[i] = h;
+          	}
+          	BoundRad = sqrtf(BoundMax[0] * BoundMax[0] + BoundMax[2] * BoundMax[2]);
+          	ClearVec3(Velocity);
+          	Mass = 100000.0f;
+          }
+          bool EntityBldgBox::CollisionWith(EntityBase *collider, Vec3 colpnt){
+          	EntityBuilding *b = (EntityBuilding*)VW->GetEntity(parent);
+          	if(b) b->Hit(collider, colpnt);
+          	else Remove();
+          	return false;	//Solid: whatever hit it takes the bump.
+          }
+
+          '''
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "//WEAPON superclass, derived from MESH.\n", HDR + "//WEAPON superclass, derived from MESH.\n", "EntityTank.h WEAPON marker")
+          save(p, s, crlf)
+          print("ok: EntityTank.h - building classes")
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          old = "\t\t\tif(strcasecmp(superclass, \"bauble\") == 0) return new EntityBaubleType(cfg, superclass, subclass);\n"
+          s = once(s, old, old +
+            "\t\t\tif(strcasecmp(superclass, \"building\") == 0) return new EntityBuildingType(cfg, superclass, subclass);\n"
+            "\t\t\tif(strcasecmp(superclass, \"bldgbox\") == 0) return new EntityBldgBoxType(cfg, superclass, subclass);\n", "EntityTank.cpp factory")
+          old = "//******************************************************************\n//**  Bauble Entity  --  Derived Class\n"
+          s = once(s, old, IMPL + old, "EntityTank.cpp bauble banner")
+          save(p, s, crlf)
+          print("ok: EntityTank.cpp - building classes")
+
+          import os
+          d = "Resources/entities/Mesh"
+          os.makedirs(d, exist_ok=True)
+          open(d + "/BldgBox.ent", "wb").write(("#Voxel Entity File.\n#Invisible solid box that belongs to a building (see class = building).\n\n"
+              "class = bldgbox\ntype = bldgbox\n\ncollide = 1\nmass = 100000\n").replace("\n", "\r\n").encode("latin1"))
+          print("ok: Resources/entities/Mesh/BldgBox.ent")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
