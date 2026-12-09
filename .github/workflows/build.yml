@@ -3296,6 +3296,62 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Package folders (one folder per map or tank inside addons)
+        shell: bash
+        run: |
+          # Package folders: every folder inside addons/ (other than maps, objects, entities, sound, art) is searched like those five.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def rep(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              print("ok:", what)
+              return s.replace(old, new)
+
+          p = "src/game/TankRacing.cpp"
+          s, crlf = load(p)
+          s = rep(s, "#include <sstream>\n", "#include <sstream>\n#include <vector>\n#include <algorithm>\n#include <cctype>\n#include <experimental/filesystem>\n", "includes")
+          HELPER = r'''//A package is a folder inside addons/ that holds everything for one map or tank: model, textures, config, thumbnail.
+          //Every folder in addons/ except the five standard ones becomes a search folder of its own.
+          static void AddPackageDirs(const CStr &base){
+          	try{
+          		std::experimental::filesystem::path root((base + "addons").get());
+          		if(!std::experimental::filesystem::is_directory(root)) return;
+          		std::vector<std::string> names;
+          		for(std::experimental::filesystem::directory_iterator it(root); it != std::experimental::filesystem::directory_iterator(); ++it){
+          			if(!std::experimental::filesystem::is_directory(it->status())) continue;
+          			std::string n = it->path().filename().string();
+          			std::string l = n;
+          			for(size_t i = 0; i < l.size(); i++) l[i] = (char)tolower((unsigned char)l[i]);
+          			if(l == "maps" || l == "objects" || l == "entities" || l == "sound" || l == "art") continue;
+          			names.push_back(n);
+          		}
+          		std::sort(names.begin(), names.end());
+          		for(size_t i = 0; i < names.size(); i++){
+          			CTankGame::Get().GetVW()->FM.AddSearchDir(base + "addons/" + names[i].c_str() + "/");
+          			OutputDebugLog(CStr("Package folder: addons/") + names[i].c_str() + "\n");
+          		}
+          	}catch(...){
+          	}
+          }
+
+          int main(int argc, char** argv)
+          '''
+          s = rep(s, "int main(int argc, char** argv)\n", HELPER, "helper before main")
+          s = rep(s, "\t// Then in the machine's application data directory\n", "\tAddPackageDirs(sDir);\n\n\t// Then in the machine's application data directory\n", "packages in user data")
+          s = rep(s, "\t// Finally in the program file's directory\n", "\tAddPackageDirs(sDir);\n\n\t// Finally in the program file's directory\n", "packages in common data")
+          s = rep(s, "\t// Post-finally, check the official directories\n", "\tAddPackageDirs(CStr(\"\"));\n\n\t// Post-finally, check the official directories\n", "packages next to the game")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
