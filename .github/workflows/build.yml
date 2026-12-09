@@ -3267,6 +3267,35 @@ jobs:
           print("all marker patches applied")
           PYEOF
 
+      - name: Let a map switch off craters (NoCraters = 1)
+        shell: bash
+        run: |
+          # A map can switch off terrain craters with the line  NoCraters = 1  in its settings (SCFG).
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          p = "src/game/VoxelWorld.cpp"
+          s, crlf = load(p)
+          old = "int VoxelWorld::Crater(int cx, int cy, float r, float d, float scorch){\n"
+          if s.count(old) != 1: sys.exit("PATCH FAILED: VoxelWorld::Crater matched %d time(s), expected 1" % s.count(old))
+          s = s.replace(old, old +
+           "\t{\t//A map with NoCraters = 1 keeps its ground as it is, so the driving surface always matches the drawn mesh.\n"
+           "\t\tint nocraters = 0;\n"
+           "\t\tif(MapCfg.FindKey(\"nocraters\")) MapCfg.GetIntVal(&nocraters);\n"
+           "\t\tif(nocraters) return 0;\n"
+           "\t}\n")
+          print("ok: VoxelWorld.cpp - NoCraters map setting")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
