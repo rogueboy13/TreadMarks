@@ -3434,16 +3434,18 @@ jobs:
           	type_nbox = 0;
           	type_nparts = 0;
           	type_nfoot = 0;
+          	memset(type_box, 0, sizeof(type_box));
+          	memset(type_foot, 0, sizeof(type_foot));
           	if(cfg){
           		if(cfg->FindKey("hits")) cfg->GetFloatVal(&type_hits);
           		if(cfg->FindKey("sinktime")) cfg->GetFloatVal(&type_sinktime);
           		if(cfg->FindKey("smoke")) cfg->GetStringVal(type_smoke);
           		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);
           		for(int i = 0; i < 32; i++){
-          			if(cfg->FindKey("Box" + String(i)) && cfg->GetFloatVals(&type_box[type_nbox][0], 6)) type_nbox++;
+          			if(cfg->FindKey("Box" + String(i)) && cfg->GetFloatVals(&type_box[type_nbox][0], 6) == 6) type_nbox++;
           		}
           		for(int i = 0; i < 32; i++){
-          			if(cfg->FindKey("Foot" + String(i)) && cfg->GetFloatVals(&type_foot[type_nfoot][0], 5)) type_nfoot++;
+          			if(cfg->FindKey("Foot" + String(i)) && cfg->GetFloatVals(&type_foot[type_nfoot][0], 5) == 5) type_nfoot++;
           		}
           		for(int i = 0; i < 16; i++){
           			if(cfg->FindKey("Part" + String(i)) && cfg->GetStringVal(type_part[type_nparts])) type_nparts++;
@@ -3501,6 +3503,9 @@ jobs:
           	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
           	for(int i = 0; i < TP->type_nfoot && nfoot < 32; i++){
           		float *f = TP->type_foot[i];
+          		bool sane = true;
+          		for(int k = 0; k < 5; k++) if(!(fabsf(f[k]) < 5000.0f)) sane = false;
+          		if(!sane) continue;
           		float xa = Position[0] + f[0], xb = Position[0] + f[2];
           		float ya = -(Position[2] + f[3]), yb = -(Position[2] + f[1]);	//World z is minus the map row.
           		int x0 = (int)ceilf(xa), x1 = (int)floorf(xb), y0 = (int)ceilf(ya), y1 = (int)floorf(yb);
