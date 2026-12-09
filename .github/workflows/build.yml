@@ -3519,6 +3519,9 @@ jobs:
           			if(b){
           				((EntityBldgBox*)b)->parent = GID;
           				boxes[nbox++] = b->GID;
+          			}else{
+          				OutputDebugLog("Building: entity type bldgbox/bldgbox not found, so this building has no collision. Copy BldgBox.ent next to the building's .ent.\n");
+          				break;
           			}
           		}
           		for(int i = 0; i < TP->type_nparts && nparts < 16; i++){
