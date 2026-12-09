@@ -3511,7 +3511,9 @@ jobs:
           		raw = std::min(255, std::max(0, raw));
           		saved[nfoot].assign(w * h, 0);
           		fx[nfoot] = x0; fy[nfoot] = y0; fw[nfoot] = w; fh[nfoot] = h;
+          		{ char lb[200]; sprintf(lb, "Building: raising ground x %d y %d w %d h %d to %d\n", x0, y0, w, h, raw); OutputDebugLog(lb); }
           		VW->HeightRect(x0, y0, w, h, 0, &saved[nfoot][0], raw);
+          		OutputDebugLog("Building: ground raised\n");
           		nfoot++;
           	}
           }
@@ -3703,6 +3705,13 @@ jobs:
           s = once(s, old, VWC + old, "VoxelWorld.cpp PackPosition")
           save(p, s, crlf)
           print("ok: VoxelWorld - HeightRect")
+
+          p = "src/game/CfgParse.cpp"
+          s, crlf = load(p)
+          old = "\t\t\tfwrite(text, strlen(text), 1, tlog.f);\n"
+          s = once(s, old, old + "\t\t\tfflush(tlog.f);\t//Written at once, so a crash still leaves the log.\n", "CfgParse.cpp log write")
+          save(p, s, crlf)
+          print("ok: CfgParse.cpp - log flushed after every line")
 
           import os
           d = "Resources/entities/Mesh"
