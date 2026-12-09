@@ -3139,6 +3139,37 @@ jobs:
           print("all skin patches applied")
           PYEOF
 
+      - name: Let a map hide the old terrain (HideTerrain = 1)
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import re, sys
+
+          def patch(path, edits):
+              s = open(path, "rb").read().decode("latin1")
+              for desc, pat, rep, expect in edits:
+                  s, c = re.subn(pat, rep, s)
+                  if c != expect:
+                      sys.exit("PATCH FAILED in %s: '%s' matched %d time(s), expected %d" % (path, desc, c, expect))
+                  print("ok:", path, "-", desc)
+              open(path, "wb").write(s.encode("latin1"))
+
+          # A map can switch its own ground off with the line  HideTerrain = 1  in its settings (SCFG).
+          # The sky is still drawn, and tanks still drive on the height map; only the ground surface is skipped,
+          # so a mesh map is not poked through by the old terrain.
+          patch("src/game/Render.h", [
+              ("flag", r"(#define GLREND_LOCKPATCHES 0x100)(\r?\n)", r"\1\2#define GLREND_NOTERRAIN 0x200\2", 1),
+          ])
+          EARLY = "if(flags & GLREND_NOTERRAIN){ glDisable(GL_FOG); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS); return true; } "
+          for f in ("GLTerrainRender.cpp", "GLTerrainRender2.cpp", "GLTerrainRender3.cpp"):
+              patch("src/game/GL/" + f, [
+                  ("skip the terrain patches", r"(\tint TexPerMapW = map->Width\(\) / TexSize;)", lambda m: "\t" + EARLY + m.group(1).lstrip("\t"), 1),
+              ])
+          patch("src/game/TankGame.cpp", [
+              ("map setting turns it on", r"(GLTerrainRender\(&VW\.Map, &VW\.Cam,[^;]*?\(GameSettings\.GraphicsSettings\.DebugLockPatches \? GLREND_LOCKPATCHES : 0\)),",
+               r'\1 | ([&]{ int h = 0; if(VW.MapCfg.FindKey("hideterrain")) VW.MapCfg.GetIntVal(&h); static int said = -1; if(said != h){ said = h; OutputDebugLog(h ? "HideTerrain: the terrain is hidden for this map\\n" : "HideTerrain: this map does not hide the terrain\\n"); } return h != 0; }() ? GLREND_NOTERRAIN : 0),', 1),
+          ])
+          PYEOF
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
