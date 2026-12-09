@@ -3170,6 +3170,103 @@ jobs:
                r'\1 | ([&]{ int h = 0; if(VW.MapCfg.FindKey("hideterrain")) VW.MapCfg.GetIntVal(&h); static int said = -1; if(said != h){ said = h; OutputDebugLog(h ? "HideTerrain: the terrain is hidden for this map\\n" : "HideTerrain: this map does not hide the terrain\\n"); } return h != 0; }() ? GLREND_NOTERRAIN : 0),', 1),
           ])
           PYEOF
+      - name: Triangle markers over other tanks (green team, red enemies)
+        shell: bash
+        run: |
+          # Triangle markers over other tanks instead of names: green for team mates, red for everyone else, no distance limit, hidden behind terrain.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def rep(s, old, new, what, count=1):
+              c = s.count(old)
+              if c != count: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, count))
+              print("ok:", what)
+              return s.replace(old, new)
+
+          # 1. The 2D box renderer draws a triangle (pointing down) when its chamfer width is negative.
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = rep(s, "\tPR->GLBlendMode(BLEND_ALPHA);\n\n\tGLfloat v[8][2];\n",
+           "\tPR->GLBlendMode(BLEND_ALPHA);\n\n"
+           "\tif(thisbox->chamferwidth < 0.0f){\t//Triangle marker: corners top left, top right and a tip at the bottom middle.\n"
+           "\t\tGLboolean TexOn;\n"
+           "\t\tglGetBooleanv(GL_TEXTURE_2D, &TexOn);\n"
+           "\t\tif(TexOn) glDisable(GL_TEXTURE_2D);\n"
+           "\t\tglDisable(GL_CULL_FACE);\n"
+           "\t\tglBegin(GL_TRIANGLES);\n"
+           "\t\tglColor4f(thisbox->red, thisbox->green, thisbox->blue, thisbox->alpha);\n"
+           "\t\tglVertex2f(thisbox->x, thisbox->y);\n"
+           "\t\tglVertex2f(thisbox->x + thisbox->w, thisbox->y);\n"
+           "\t\tglVertex2f(thisbox->x + thisbox->w * 0.5f, thisbox->y + thisbox->h);\n"
+           "\t\tglEnd();\n"
+           "\t\tglEnable(GL_CULL_FACE);\n"
+           "\t\tif(TexOn) glEnable(GL_TEXTURE_2D);\n"
+           "\t\treturn;\n"
+           "\t}\n\n\tGLfloat v[8][2];\n", "GLPolyRender.cpp - triangle mode")
+          save(p, s, crlf)
+
+          # 2. Two marker objects per tank (dark edge and colored fill).
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = rep(s, "\tint showteamname;\t//bool.\n",
+           "\tint showteamname;\t//bool.\n\tChamfered2DBoxObject trimarkedge, trimarkfill;\t//Triangle marker drawn over the tank.\n", "EntityTank.h - marker objects")
+          save(p, s, crlf)
+
+          # 3. No more floating names (chat text stays); draw the marker instead.
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = rep(s, "bool EntityRacetank::Think(){\n", "static int TMLocalTeam = 0;\t//Team of the tank we are playing, remembered for the markers.\n\nbool EntityRacetank::Think(){\n", "EntityRacetank.cpp - local team")
+          s = rep(s, "\tif((shownametime > VW->Time() || chatting) && tankvis){\n", "\tif(chatting && tankvis){\n", "EntityRacetank.cpp - names off")
+          MARK = r'''	//Triangle marker over other tanks: green for team mates, red for the rest. Any distance, but not through terrain.
+          	if(playertank){
+          		TMLocalTeam = teamid;
+          	}else if(health > 0.0f && !ghost){
+          		Vec3 mv2, mv1 = {Position[0], Position[1] + 4.0f, Position[2]};
+          		Vec3MulMat43(mv1, VW->PolyRend->view, mv2);
+          		if(mv2[2] > 0.1f){
+          			float miz = (VW->PolyRend->Cam.viewplane / mv2[2]);
+          			float msx = 0.5f + (mv2[0] * miz) / (MAX(1.0f, VW->PolyRend->Cam.viewwidth) * 1.0f);
+          			float msy = 0.5f - (mv2[1] * miz) / (MAX(1.0f, VW->PolyRend->Cam.viewheight) * 1.0f);
+          			if(msx > 0.0f && msx < 1.0f && msy > 0.03f && msy < 1.0f){
+          				bool mhid = false;	//Walk from the camera to the tank body and see if the ground is in the way.
+          				float mdx = Position[0] - VW->Cam.x, mdy = (Position[1] + 1.5f) - VW->Cam.y, mdz = Position[2] - VW->Cam.z;
+          				float mlen = sqrtf(mdx * mdx + mdy * mdy + mdz * mdz);
+          				int msteps = (int)(mlen / 1.0f);
+          				if(msteps > 1500) msteps = 1500;
+          				for(int mi = 1; mi < msteps && !mhid; mi++){
+          					float mt = (float)mi / (float)msteps;
+          					if(VW->Map.FGetI(VW->Cam.x + mdx * mt, -(VW->Cam.z + mdz * mt)) > VW->Cam.y + mdy * mt) mhid = true;
+          				}
+          				if(!mhid){
+          					bool mfriend = (teamid != 0 && teamid == TMLocalTeam);
+          					float mw = 0.012f;
+          					float mh = mw * (MAX(1.0f, VW->PolyRend->Cam.viewwidth) / MAX(1.0f, VW->PolyRend->Cam.viewheight));
+          					float ew = mw * 1.4f, eh = mh * 1.4f;
+          					trimarkedge.Z = 5.0f; trimarkfill.Z = 4.0f;
+          					trimarkedge.Configure(msx - ew * 0.5f, msy - eh + mh * 0.15f, ew, eh, -1.0f, 0.0f, 0.0f, 0.0f, 0.75f);
+          					if(mfriend) trimarkfill.Configure(msx - mw * 0.5f, msy - mh, mw, mh, -1.0f, 0.1f, 1.0f, 0.2f, 0.95f);
+          					else trimarkfill.Configure(msx - mw * 0.5f, msy - mh, mw, mh, -1.0f, 1.0f, 0.1f, 0.1f, 0.95f);
+          					VW->PolyRend->AddOrthoObject(&trimarkedge);
+          					VW->PolyRend->AddOrthoObject(&trimarkfill);
+          				}
+          			}
+          		}
+          	}
+
+          '''
+          s = rep(s, "\t// Do Flag ///////////////////////////////////////////////\n", MARK + "\t// Do Flag ///////////////////////////////////////////////\n", "EntityRacetank.cpp - marker block")
+          save(p, s, crlf)
+          print("all marker patches applied")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
