@@ -3355,7 +3355,7 @@ jobs:
       - name: Buildings (20 hits, smoke, sink, solid walls)
         shell: bash
         run: |
-          # A map building: class = building. Takes 'hits' shots (default 20), smokes more as it weakens, then sinks and goes away.
+          # A map building: class = building. Takes 'hits' regular tank cannon shots (default 15; every weapon counts by its own damage), smokes dark smoke as it weakens, then sinks and goes away (sink = 0: it just explodes).
           # Its walls are real terrain while it stands (Foot0 = x0 z0 x1 z1 top in the .ent raises the height map) and invisible boxes (class = bldgbox,
           # Box0 = cx cy cz hx hy hz) take the shell hits.
           python - <<'PYEOF'
@@ -3381,6 +3381,7 @@ jobs:
           friend class EntityBuilding;
           public:
           	float type_hits, type_sinktime;
+          	bool type_sink;
           	CStr type_smoke, type_deathexplo;
           	int type_nbox, type_nparts, type_nfoot;
           	int type_ncell;
@@ -3396,7 +3397,7 @@ jobs:
           };
           class EntityBuilding : public EntityMesh {
           public:
-          	float health, sinktimer, starty;
+          	float health, maxhealth, sinktimer, starty;
           	int state, lasthit, msincesmoke, nbox, nparts;
           	bool spawned;
           	EntityGID boxes[32], parts[16];
@@ -3407,7 +3408,7 @@ jobs:
           	EntityBuilding(EntityTypeBase *et, Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
           	bool Think();
           	void Hit(EntityBase *collider, Vec3 colpnt);
-          	void Smoke(float x, float y, float z);
+          	void Smoke(float x, float y, float z, int n = 1);
           	void RaiseRect(int x0, int y0, int w, int h, int raw);
           	void RaiseGround();
           	void RestoreGround();
@@ -3432,9 +3433,10 @@ jobs:
           //******************************************************************
           EntityBuildingType::EntityBuildingType(ConfigFile *cfg, const char *c, const char *t) :
           	EntityMeshType(cfg, c, t){
-          	type_hits = 20.0f;
+          	type_hits = 15.0f;	//Shots of a regular tank cannon (TankGun1, damage 0.2).
+          	type_sink = true;
           	type_sinktime = 4.0f;
-          	type_smoke = "smokebig";
+          	type_smoke = "dark1";	//A crud type: the dark dirt the treads kick up.
           	type_deathexplo = "firebig";
           	type_nbox = 0;
           	type_nparts = 0;
@@ -3446,6 +3448,7 @@ jobs:
           	if(cfg){
           		if(cfg->FindKey("hits")) cfg->GetFloatVal(&type_hits);
           		if(cfg->FindKey("sinktime")) cfg->GetFloatVal(&type_sinktime);
+          		if(cfg->FindKey("sink")){ float sv = 1.0f; cfg->GetFloatVal(&sv); type_sink = (sv != 0.0f); }
           		if(cfg->FindKey("smoke")) cfg->GetStringVal(type_smoke);
           		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);
           		for(int i = 0; i < 32; i++){
@@ -3474,7 +3477,7 @@ jobs:
           bool EntityBuildingType::CacheResources(){
           	if(!ResCached){
           		if(EntityMeshType::CacheResources()){
-          			VW->CacheResources("explo", type_smoke);
+          			VW->CacheResources("crud", type_smoke);
           			VW->CacheResources("explo", type_deathexplo);
           			VW->CacheResources("bldgbox", "bldgbox");
           			for(int i = 0; i < type_nparts; i++) VW->CacheResources("mesh", type_part[i]);
@@ -3485,7 +3488,7 @@ jobs:
           void EntityBuildingType::ListResources(FileCRCList *fl){
           	if (ResListed) return;
           	EntityMeshType::ListResources(fl);
-          	VW->ListResources("explo", type_smoke);
+          	VW->ListResources("crud", type_smoke);
           	VW->ListResources("explo", type_deathexplo);
           	VW->ListResources("bldgbox", "bldgbox");
           	for(int i = 0; i < type_nparts; i++) VW->ListResources("mesh", type_part[i]);
@@ -3494,7 +3497,7 @@ jobs:
           	EntityMesh(et, Pos, Rot, Vel, id, flags){
           	EntityBuildingType *TP = (EntityBuildingType*)et;
           	CanCollide = false;
-          	health = TP->type_hits;
+          	health = maxhealth = std::max(0.01f, TP->type_hits) * 0.2f;
           	sinktimer = 0.0f;
           	starty = 0.0f;
           	state = 0;
@@ -3509,10 +3512,14 @@ jobs:
           	for(int i = 0; i < 32; i++) boxes[i] = 0;
           	for(int i = 0; i < 16; i++) parts[i] = 0;
           }
-          void EntityBuilding::Smoke(float x, float y, float z){
+          void EntityBuilding::Smoke(float x, float y, float z, int n){
           	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
-          	Vec3 p = {x, y, z};
-          	VW->AddEntity("explo", TP->type_smoke, p, NULL, NULL, 0, 0, 0, 0);
+          	for(int i = 0; i < n; i++){	//Dark crud puffs, the same effect the treads kick up, rising.
+          		float r1 = (float)rand() / (float)RAND_MAX - 0.5f, r2 = (float)rand() / (float)RAND_MAX - 0.5f, r3 = (float)rand() / (float)RAND_MAX;
+          		Vec3 p = {x + r1 * 3.0f, y, z + r2 * 3.0f};
+          		Vec3 v = {0.0f, 4.0f + r3 * 5.0f, 0.0f};
+          		VW->AddEntity("crud", TP->type_smoke, p, NULL, v, 0, NULL, 0, 0);
+          	}
           }
           void EntityBuilding::RaiseRect(int x0, int y0, int w, int h, int raw){
           	if(nfoot >= 1056) return;
@@ -3562,12 +3569,13 @@ jobs:
           void EntityBuilding::Hit(EntityBase *collider, Vec3 colpnt){
           	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
           	if(state != 0 || !collider) return;
-          	if(collider->QueryFloat(ATT_DAMAGE) <= 0.0f) return;	//Only weapons count, not tanks bumping into it.
+          	float dmg = collider->QueryFloat(ATT_DAMAGE);
+          	if(dmg <= 0.0f) return;	//Only weapons count, not tanks bumping into it.
           	int now = VW->Time();
           	if(abs(now - lasthit) < 60) return;	//One shot and its blast count once.
           	lasthit = now;
-          	health -= 1.0f;
-          	Smoke(colpnt[0], colpnt[1], colpnt[2]);
+          	health -= dmg;	//Every weapon counts by its own damage, so a machine gun needs far more bullets than a cannon needs shells.
+          	Smoke(colpnt[0], colpnt[1], colpnt[2], 2);
           	if(health <= 0.0f){
           		state = 1;
           		sinktimer = 0.0f;
@@ -3581,6 +3589,14 @@ jobs:
           		float h = TP->mesh ? TP->mesh->BndMax[1] : 6.0f;
           		Vec3 p = {Position[0], Position[1] + h * 0.5f, Position[2]};
           		VW->AddEntity("explo", TP->type_deathexplo, p, NULL, NULL, 0, 0, 0, ADDENTITY_FORCENET);
+          		if(TP->mesh){	//A burst of dark smoke across the whole building.
+          			for(int i = 0; i < 10; i++){
+          				float rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX, ry = (float)rand() / (float)RAND_MAX;
+          				Smoke(Position[0] + TP->mesh->BndMin[0] + (TP->mesh->BndMax[0] - TP->mesh->BndMin[0]) * rx,
+          					Position[1] + 0.5f + h * ry * 0.7f,
+          					Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 3);
+          			}
+          		}
           	}
           }
           bool EntityBuilding::Think(){
@@ -3618,7 +3634,7 @@ jobs:
           	msincesmoke += ms;
           	float height = TP->mesh->BndMax[1];
           	if(state == 0){
-          		float frac = health / std::max(1.0f, TP->type_hits);
+          		float frac = std::max(0.0f, health) / std::max(0.01f, maxhealth);
           		if(frac < 0.75f){	//Smokes more as it gets weaker.
           			int interval = (int)(300 + 1400 * frac);
           			if(msincesmoke > interval){
@@ -3626,10 +3642,18 @@ jobs:
           				float rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX;
           				Smoke(Position[0] + TP->mesh->BndMin[0] + (TP->mesh->BndMax[0] - TP->mesh->BndMin[0]) * rx,
           					Position[1] + height * (0.6f + 0.4f * frac),
-          					Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz);
+          					Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 2);
           			}
           		}
           	}else{
+          		if(!TP->type_sink){	//Small things (walls) just blow up and are gone.
+          			for(int i = 0; i < nparts; i++){
+          				EntityBase *b = VW->GetEntity(parts[i]);
+          				if(b) b->Remove();
+          			}
+          			Remove();
+          			return false;
+          		}
           		sinktimer += VW->FrameFrac();
           		float t = sinktimer / std::max(0.5f, TP->type_sinktime);
           		if(t >= 1.0f){
@@ -3646,7 +3670,7 @@ jobs:
           			float rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX;
           			Smoke(Position[0] + TP->mesh->BndMin[0] + (TP->mesh->BndMax[0] - TP->mesh->BndMin[0]) * rx,
           				starty + 0.5f,
-          				Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz);
+          				Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 2);
           		}
           	}
           	return EntityMesh::Think();
