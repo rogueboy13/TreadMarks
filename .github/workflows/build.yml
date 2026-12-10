@@ -3946,6 +3946,216 @@ jobs:
           print("ok: TankGUI.cpp - right click steps choosers backwards")
           PYEOF
 
+      - name: Drivable floors (bridges, decks, ramps, upper floors)
+        shell: bash
+        run: |
+          # Drivable floors: class = building with floor = 1 (bridge decks, ramps, upper floors, roofs). Its triangles count as ground for wheels and shells
+          # next to the terrain, but only when they are not more than FLOOR_STEP above the wheel, so tanks pass under a bridge and drive over it.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          DECL = r'''
+          //Floors: sets of walkable triangles (bridge decks, ramps, upper floors, roofs) that vehicles and shells treat as ground
+          //next to the terrain. A wheel only sees a floor surface that is not more than FLOOR_STEP above it, so driving under a bridge works.
+          #include <vector>
+          #define FLOOR_STEP 1.5f
+          class FloorSet{
+          public:
+          	std::vector<float> tri;	//x0 z0 y0 x1 z1 y1 x2 z2 y2 per triangle, in world space.
+          	float minx, minz, maxx, maxz, cw, ch;
+          	int gw, gh;
+          	std::vector<std::vector<int> > grid;
+          public:
+          	FloorSet();
+          	void Build(const std::vector<float> &t);
+          	float Query(float x, float z, float yref) const;	//Highest surface at x, z that is not above yref, or -1e9 when there is none.
+          };
+          void FloorAdd(FloorSet *f);
+          void FloorRemove(FloorSet *f);
+          float FloorQuery(float x, float z, float yref);
+          '''
+          IMPL = r'''//------------------------------------------------------------------
+          //Floors (see Physics.h)
+          static std::vector<FloorSet*> g_floors;
+          FloorSet::FloorSet(){
+          	minx = minz = maxx = maxz = 0.0f;
+          	cw = ch = 8.0f;
+          	gw = gh = 0;
+          }
+          void FloorSet::Build(const std::vector<float> &t){
+          	tri = t;
+          	grid.clear();
+          	gw = gh = 0;
+          	int n = (int)tri.size() / 9;
+          	if(n <= 0) return;
+          	minx = minz = 1e30f;
+          	maxx = maxz = -1e30f;
+          	for(int i = 0; i < n; i++){
+          		for(int k = 0; k < 3; k++){
+          			float x = tri[i * 9 + k * 3], z = tri[i * 9 + k * 3 + 1];
+          			if(x < minx) minx = x;
+          			if(x > maxx) maxx = x;
+          			if(z < minz) minz = z;
+          			if(z > maxz) maxz = z;
+          		}
+          	}
+          	cw = std::max(8.0f, (maxx - minx) / 200.0f);
+          	ch = std::max(8.0f, (maxz - minz) / 200.0f);
+          	gw = (int)((maxx - minx) / cw) + 1;
+          	gh = (int)((maxz - minz) / ch) + 1;
+          	grid.assign((size_t)gw * gh, std::vector<int>());
+          	for(int i = 0; i < n; i++){
+          		float x0 = std::min(std::min(tri[i * 9], tri[i * 9 + 3]), tri[i * 9 + 6]);
+          		float x1 = std::max(std::max(tri[i * 9], tri[i * 9 + 3]), tri[i * 9 + 6]);
+          		float z0 = std::min(std::min(tri[i * 9 + 1], tri[i * 9 + 4]), tri[i * 9 + 7]);
+          		float z1 = std::max(std::max(tri[i * 9 + 1], tri[i * 9 + 4]), tri[i * 9 + 7]);
+          		int ix0 = std::max(0, std::min(gw - 1, (int)((x0 - minx) / cw)));
+          		int ix1 = std::max(0, std::min(gw - 1, (int)((x1 - minx) / cw)));
+          		int iz0 = std::max(0, std::min(gh - 1, (int)((z0 - minz) / ch)));
+          		int iz1 = std::max(0, std::min(gh - 1, (int)((z1 - minz) / ch)));
+          		for(int iz = iz0; iz <= iz1; iz++)
+          			for(int ix = ix0; ix <= ix1; ix++)
+          				grid[(size_t)iz * gw + ix].push_back(i);
+          	}
+          }
+          float FloorSet::Query(float x, float z, float yref) const{
+          	float best = -1e9f;
+          	if(gw <= 0 || x < minx - 0.01f || x > maxx + 0.01f || z < minz - 0.01f || z > maxz + 0.01f) return best;
+          	int ix = std::max(0, std::min(gw - 1, (int)((x - minx) / cw)));
+          	int iz = std::max(0, std::min(gh - 1, (int)((z - minz) / ch)));
+          	const std::vector<int> &c = grid[(size_t)iz * gw + ix];
+          	for(size_t k = 0; k < c.size(); k++){
+          		const float *t = &tri[(size_t)c[k] * 9];
+          		float x0 = t[0], z0 = t[1], y0 = t[2], x1 = t[3], z1 = t[4], y1 = t[5], x2 = t[6], z2 = t[7], y2 = t[8];
+          		float d = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2);
+          		if(fabsf(d) < 1e-9f) continue;	//Seen edge-on from above: a wall, not a floor.
+          		float l1 = ((z1 - z2) * (x - x2) + (x2 - x1) * (z - z2)) / d;
+          		float l2 = ((z2 - z0) * (x - x2) + (x0 - x2) * (z - z2)) / d;
+          		float l3 = 1.0f - l1 - l2;
+          		const float e = -0.002f;	//A hair of overlap so no crack opens between neighbouring triangles.
+          		if(l1 < e || l2 < e || l3 < e) continue;
+          		float y = l1 * y0 + l2 * y1 + l3 * y2;
+          		if(y <= yref && y > best) best = y;
+          	}
+          	return best;
+          }
+          void FloorAdd(FloorSet *f){
+          	if(f) g_floors.push_back(f);
+          }
+          void FloorRemove(FloorSet *f){
+          	for(size_t i = 0; i < g_floors.size(); i++){
+          		if(g_floors[i] == f){
+          			g_floors.erase(g_floors.begin() + i);
+          			return;
+          		}
+          	}
+          }
+          float FloorQuery(float x, float z, float yref){
+          	float best = -1e9f;
+          	for(size_t i = 0; i < g_floors.size(); i++){
+          		float y = g_floors[i]->Query(x, z, yref);
+          		if(y > best) best = y;
+          	}
+          	return best;
+          }
+          //Ground height for a wheel or shell at (x, y = minus world z) that is at height yref: the terrain, or a floor that is not above yref.
+          static inline float FGetF(Terrain *map, float x, float y, float yref){
+          	float h = map->FGetI(x, y);
+          	if(g_floors.empty()) return h;
+          	float f = FloorQuery(x, -y, yref);
+          	return f > h ? f : h;
+          }
+          '''
+
+          # ---- Physics: the floor registry, and every ground lookup of the wheel physics goes through it
+          p = "src/game/Physics.h"
+          s, crlf = load(p)
+          s = s.rstrip("\n") + "\n" + DECL
+          save(p, s, crlf)
+          p = "src/game/Physics.cpp"
+          s, crlf = load(p)
+          s = once(s, "#include <cmath>\n#include <limits>\n", "#include <cmath>\n#include <limits>\n#include <algorithm>\n#include <vector>\n", "Physics.cpp includes")
+          s = once(s, "using namespace std;\n", "using namespace std;\n\n" + IMPL, "Physics.cpp impl")
+          n0 = s.count("CVec3 origin(WP[i].x, map->FGetI(WP[i].x, -WP[i].z), WP[i].z);")
+          if n0 != 2: sys.exit("PATCH FAILED: wheel origin lookups matched %d, expected 2" % n0)
+          s = s.replace("CVec3 origin(WP[i].x, map->FGetI(WP[i].x, -WP[i].z), WP[i].z);", "CVec3 origin(WP[i].x, FGetF(map, WP[i].x, -WP[i].z, WP[i].y + FLOOR_STEP), WP[i].z);")
+          s = once(s, "map->FGetI(Pos[0], -Pos[2]) < Pos[1]){", "FGetF(map, Pos[0], -Pos[2], Pos[1] + FLOOR_STEP) < Pos[1]){", "centre height")
+          s = once(s, "(h = map->FGetI(tpnt[0], -tpnt[2])) > tpnt[1]", "(h = FGetF(map, tpnt[0], -tpnt[2], tpnt[1] + FLOOR_STEP)) > tpnt[1]", "pull towards centre")
+          s = once(s, "tpnt2[1] = map->FGetI(x + wheelx, -(y + wheelz)) - h;", "tpnt2[1] = FGetF(map, x + wheelx, -(y + wheelz), WP[i][1] + FLOOR_STEP) - h;", "push out search")
+          save(p, s, crlf)
+          print("ok: Physics - floors in the wheel physics")
+
+          # ---- EntityTank: floor flag on buildings, triangle gathering, shells
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "	bool type_sink;\n", "	bool type_sink, type_floor;\n", "header type_floor")
+          s = once(s, "	std::vector<unsigned char> saved[1056];\npublic:\n	EntityBuilding(", "	std::vector<unsigned char> saved[1056];\n	FloorSet *floorset;\npublic:\n	~EntityBuilding();\n	void RegisterFloor();\n	void DropFloor();\n	EntityBuilding(", "header members")
+          save(p, s, crlf)
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, "\ttype_sink = true;\n", "\ttype_sink = true;\n\ttype_floor = false;\n", "type default")
+          s = once(s, "\t\tif(cfg->FindKey(\"sink\")){ float sv = 1.0f; cfg->GetFloatVal(&sv); type_sink = (sv != 0.0f); }\n",
+           "\t\tif(cfg->FindKey(\"sink\")){ float sv = 1.0f; cfg->GetFloatVal(&sv); type_sink = (sv != 0.0f); }\n\t\tif(cfg->FindKey(\"floor\")){ float fv = 0.0f; cfg->GetFloatVal(&fv); type_floor = (fv != 0.0f); }\n", "config floor")
+          s = once(s, "\tspawned = false;\n\tfor(int i = 0; i < 32; i++) boxes[i] = 0;\n", "\tspawned = false;\n\tfloorset = NULL;\n\tfor(int i = 0; i < 32; i++) boxes[i] = 0;\n", "ctor floorset")
+          s = once(s, "void EntityBuilding::Smoke(float x, float y, float z, int n){\n", """EntityBuilding::~EntityBuilding(){
+          	DropFloor();
+          }
+          void EntityBuilding::DropFloor(){
+          	if(floorset){
+          		FloorRemove(floorset);
+          		delete floorset;
+          		floorset = NULL;
+          	}
+          }
+          void EntityBuilding::RegisterFloor(){	//The triangles of the building mesh and its extra parts, in world space.
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	DropFloor();
+          	std::vector<float> t;
+          	for(int pass = -1; pass < nparts; pass++){
+          		Mesh *m = NULL;
+          		if(pass < 0) m = TP->mesh;
+          		else{
+          			EntityBase *b = VW->GetEntity(parts[pass]);
+          			if(b && b->TypePtr) m = ((EntityMeshType*)b->TypePtr)->mesh;
+          		}
+          		if(!m || !m->Vertex || !m->Poly) continue;
+          		for(int i = 0; i < m->nPoly; i++){
+          			int a = m->Poly[i].Points[0], b2 = m->Poly[i].Points[1], c = m->Poly[i].Points[2];
+          			if(a < 0 || b2 < 0 || c < 0 || a >= m->nVertex || b2 >= m->nVertex || c >= m->nVertex) continue;
+          			int idx[3] = {a, b2, c};
+          			for(int k = 0; k < 3; k++){
+          				t.push_back(Position[0] + m->Vertex[idx[k]][0]);
+          				t.push_back(Position[2] + m->Vertex[idx[k]][2]);
+          				t.push_back(Position[1] + m->Vertex[idx[k]][1]);
+          			}
+          		}
+          	}
+          	floorset = new FloorSet();
+          	floorset->Build(t);
+          	FloorAdd(floorset);
+          	char lb[160]; sprintf(lb, "Building: floor registered, %d triangles\\n", (int)(t.size() / 9)); OutputDebugLog(lb);
+          }
+          void EntityBuilding::Smoke(float x, float y, float z, int n){
+          """, "floor methods")
+          s = once(s, "\t\t\tif(b) parts[nparts++] = b->GID;\n\t\t}\n\t}\n", "\t\t\tif(b) parts[nparts++] = b->GID;\n\t\t}\n\t\tif(TP->type_floor) RegisterFloor();\n\t}\n", "register on spawn")
+          s = once(s, "\t\tstarty = Position[1];\n\t\tRestoreGround();\n", "\t\tstarty = Position[1];\n\t\tDropFloor();\n\t\tRestoreGround();\n", "drop on collapse")
+          s = once(s, "if(VW->Map.FGetI(lP[0], -lP[2]) > lP[1]){", "if(VW->Map.FGetI(lP[0], -lP[2]) > lP[1] || FloorQuery(lP[0], lP[2], lP[1] + 1.0f) > lP[1]){", "shells hit floors")
+          save(p, s, crlf)
+          print("ok: EntityTank - floor buildings and shells")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
