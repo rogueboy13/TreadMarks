@@ -4164,6 +4164,361 @@ jobs:
           s = once(s, "if(VW->Map.FGetI(lP[0], -lP[2]) > lP[1]){", "if(VW->Map.FGetI(lP[0], -lP[2]) > lP[1] || FloorQuery(lP[0], lP[2], lP[1] + 1.0f) > lP[1]){", "shells hit floors")
           save(p, s, crlf)
           print("ok: EntityTank - floor buildings and shells")
+
+          # ---- Physics: a tank standing only on a floor's edge may tip off it (the roll limit would hold it hooked on its side)
+          p = "src/game/Physics.cpp"
+          s, crlf = load(p)
+          s = once(s, "\t//Constrain rotations.\n\t//20hz hack.\n\t{\n\t\tfloat rp = DAMP(1.0f, 0.3f, Fraction);\n\t\tif(ConstrainRot && InGroundTotal > 0 && tm[1][1] < 0.2f)",
+           """\t//Constrain rotations.
+          	//Hanging on the edge of a floor with only a few wheels on it, the tank is let to tip over the edge instead of being held at its roll limit.
+          	bool floorEdge = false;
+          	if(!g_floors.empty() && InGroundTotal > 0 && InGroundTotal <= 3){
+          		floorEdge = true;
+          		for(int w = 0; w < GroundWheelPoints; w++){
+          			if(!InGround[w]) continue;
+          			float fy = FloorQuery(WP[w].x, WP[w].z, WP[w].y + FLOOR_STEP);
+          			if(fy < map->FGetI(WP[w].x, -WP[w].z) + 0.01f) floorEdge = false;	//Standing on the terrain, not on a floor.
+          		}
+          	}
+          	//20hz hack.
+          	{
+          		float rp = DAMP(1.0f, 0.3f, Fraction);
+          		if(ConstrainRot && InGroundTotal > 0 && !floorEdge && tm[1][1] < 0.2f)""", "roll limit on floor edge")
+          save(p, s, crlf)
+          print("ok: Physics - tipping off floor edges")
+
+          # ---- Bots: they see floors as ground, and keep away from floor edges
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = once(s, """static float AIHeight(float x, float z){
+          	return CTankGame::Get().GetVW()->Map.FGetI(x, -z);
+          }
+          """, """static float AIHeight(float x, float z, float yref){
+          	float h = CTankGame::Get().GetVW()->Map.FGetI(x, -z);
+          	float f = FloorQuery(x, z, yref);	//A floor (bridge deck, ramp) counts when it is not above the bot.
+          	return f > h ? f : h;
+          }
+          """, "AIHeight")
+          s = once(s, """	float prev = AIHeight(p[0], p[2]);
+          	float worst = -100.0f;
+          	for(float sd = 3.0f; sd <= dist + 0.01f; sd += 3.0f){
+          		float h = AIHeight(p[0] + sx * sd, p[2] + sz * sd);
+          		float sl = (h - prev) / 3.0f;
+          		if(sl > worst) worst = sl;
+          		prev = h;
+          	}
+          	return worst;
+          }
+          """, """	float prev = AIHeight(p[0], p[2], p[1] + 0.5f);
+          	float worst = -100.0f;
+          	for(float sd = 3.0f; sd <= dist + 0.01f; sd += 3.0f){
+          		float h = AIHeight(p[0] + sx * sd, p[2] + sz * sd, prev + FLOOR_STEP);
+          		float sl = (h - prev) / 3.0f;
+          		if(sl > worst) worst = sl;
+          		prev = h;
+          	}
+          	return worst;
+          }
+
+          //The biggest drop in one step when driving from p along heading, only when the bot stands on a floor (so it does not drive off a bridge).
+          static float AIDrop(const float *p, float heading, float dist){
+          	float f0 = FloorQuery(p[0], p[2], p[1] + 0.5f);
+          	if(f0 < -1e8f || f0 < CTankGame::Get().GetVW()->Map.FGetI(p[0], -p[2]) + 0.3f) return 0.0f;
+          	float sx = sinf(heading), sz = cosf(heading);
+          	float prev = f0, worst = 0.0f;
+          	for(float sd = 1.5f; sd <= dist + 0.01f; sd += 1.5f){
+          		float h = AIHeight(p[0] + sx * sd, p[2] + sz * sd, prev + FLOOR_STEP);
+          		if(prev - h > worst) worst = prev - h;
+          		prev = h;
+          	}
+          	return worst;
+          }
+          static bool AIClear(const float *p, float heading, float dist, float limit){
+          	return AISlope(p, heading, dist) <= limit && AIDrop(p, heading, dist) < 2.5f;
+          }
+          """, "AISlope")
+          for old, new in (("if(AISlope(ThisTank->Position, avoidHeading, 12.0f) <= limit)", "if(AIClear(ThisTank->Position, avoidHeading, 12.0f, limit))"),
+                           ("if(AISlope(ThisTank->Position, want, std::min(15.0f, dl)) <= limit) return;", "if(AIClear(ThisTank->Position, want, std::min(15.0f, dl), limit)) return;"),
+                           ("if(AISlope(ThisTank->Position, h, 12.0f) <= limit)", "if(AIClear(ThisTank->Position, h, 12.0f, limit))")):
+              s = once(s, old, new, "AvoidSteep " + old[:30])
+          s = once(s, "if(CTankGame::Get().GetVW()->Map.FGetI(TestPos[0], -TestPos[2]) > TestPos[1])\n\t\t\treturn false;",
+           "if(CTankGame::Get().GetVW()->Map.FGetI(TestPos[0], -TestPos[2]) > TestPos[1] || FloorQuery(TestPos[0], TestPos[2], TestPos[1] + 0.5f) > TestPos[1])\n\t\t\treturn false;", "line of sight")
+          save(p, s, crlf)
+          print("ok: TankAI - bots know floors")
+          PYEOF
+
+      - name: Triangle walls (hull against building walls)
+        shell: bash
+        run: |
+          # Triangle walls: a building with walls = <mesh> gets its wall triangles registered. Probe points on the hull outline of every vehicle are pushed
+          # out of them along the surface, so a tank touches a wall at its real edge and slides along angled walls.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          DECL = r'''
+          //Walls: sets of steep triangles (the walls of a building) that the hull of a vehicle cannot pass through. Probe points on the hull outline
+          //are tested against them and pushed out along the triangle's surface, so the tank slides along a wall (see WallResolve).
+          class WallSet{
+          public:
+          	std::vector<float> tri;	//Per triangle x0 y0 z0 x1 y1 z1 x2 y2 z2, world space.
+          	std::vector<float> pl;	//Per triangle nx ny nz d (unit normal and plane offset).
+          	float minx, minz, maxx, maxz, cw, ch;
+          	int gw, gh;
+          	std::vector<std::vector<int> > grid;
+          public:
+          	WallSet();
+          	void Build(const std::vector<float> &t);	//x y z per vertex, three vertices per triangle. Floors and ceilings are dropped.
+          	bool Probe(const float *prev, float *cur, float margin) const;	//Pushes cur out of a wall it is in, or passed through since prev. True if it moved.
+          };
+          void WallAdd(WallSet *w);
+          void WallRemove(WallSet *w);
+          bool WallActive();
+          //WP: the 7 world space points of a vehicle after this tick's movement (0..5 wheels, 6 roof), LWP the same points at the start of the tick.
+          bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin);
+          '''
+          IMPL = r'''//------------------------------------------------------------------
+          //Walls (see Physics.h)
+          static std::vector<WallSet*> g_walls;
+          WallSet::WallSet(){
+          	minx = minz = maxx = maxz = 0.0f;
+          	cw = ch = 4.0f;
+          	gw = gh = 0;
+          }
+          void WallSet::Build(const std::vector<float> &t){
+          	tri.clear();
+          	pl.clear();
+          	grid.clear();
+          	gw = gh = 0;
+          	int n = (int)t.size() / 9;
+          	for(int i = 0; i < n; i++){
+          		const float *v = &t[i * 9];
+          		float e1[3] = {v[3] - v[0], v[4] - v[1], v[5] - v[2]}, e2[3] = {v[6] - v[0], v[7] - v[1], v[8] - v[2]};
+          		float nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0];
+          		float l = sqrtf(nx * nx + ny * ny + nz * nz);
+          		if(l < 1e-6f) continue;
+          		nx /= l; ny /= l; nz /= l;
+          		if(fabsf(ny) > 0.75f) continue;	//Mostly flat: a floor or ceiling, not a wall.
+          		for(int k = 0; k < 9; k++) tri.push_back(v[k]);
+          		pl.push_back(nx); pl.push_back(ny); pl.push_back(nz);
+          		pl.push_back(-(nx * v[0] + ny * v[1] + nz * v[2]));
+          	}
+          	n = (int)tri.size() / 9;
+          	if(n <= 0) return;
+          	minx = minz = 1e30f;
+          	maxx = maxz = -1e30f;
+          	for(int i = 0; i < n; i++){
+          		for(int k = 0; k < 3; k++){
+          			float x = tri[i * 9 + k * 3], z = tri[i * 9 + k * 3 + 2];
+          			if(x < minx) minx = x;
+          			if(x > maxx) maxx = x;
+          			if(z < minz) minz = z;
+          			if(z > maxz) maxz = z;
+          		}
+          	}
+          	cw = std::max(4.0f, (maxx - minx) / 200.0f);
+          	ch = std::max(4.0f, (maxz - minz) / 200.0f);
+          	gw = (int)((maxx - minx) / cw) + 1;
+          	gh = (int)((maxz - minz) / ch) + 1;
+          	grid.assign((size_t)gw * gh, std::vector<int>());
+          	for(int i = 0; i < n; i++){
+          		const float *v = &tri[i * 9];
+          		float x0 = std::min(std::min(v[0], v[3]), v[6]), x1 = std::max(std::max(v[0], v[3]), v[6]);
+          		float z0 = std::min(std::min(v[2], v[5]), v[8]), z1 = std::max(std::max(v[2], v[5]), v[8]);
+          		int ix0 = std::max(0, std::min(gw - 1, (int)((x0 - minx) / cw))), ix1 = std::max(0, std::min(gw - 1, (int)((x1 - minx) / cw)));
+          		int iz0 = std::max(0, std::min(gh - 1, (int)((z0 - minz) / ch))), iz1 = std::max(0, std::min(gh - 1, (int)((z1 - minz) / ch)));
+          		for(int iz = iz0; iz <= iz1; iz++)
+          			for(int ix = ix0; ix <= ix1; ix++)
+          				grid[(size_t)iz * gw + ix].push_back(i);
+          	}
+          }
+          bool WallSet::Probe(const float *prev, float *cur, float margin) const{
+          	if(gw <= 0) return false;
+          	float lox = std::min(prev[0], cur[0]) - margin - 0.1f, hix = std::max(prev[0], cur[0]) + margin + 0.1f;
+          	float loz = std::min(prev[2], cur[2]) - margin - 0.1f, hiz = std::max(prev[2], cur[2]) + margin + 0.1f;
+          	if(hix < minx || lox > maxx || hiz < minz || loz > maxz) return false;
+          	int ix0 = std::max(0, std::min(gw - 1, (int)((lox - minx) / cw))), ix1 = std::max(0, std::min(gw - 1, (int)((hix - minx) / cw)));
+          	int iz0 = std::max(0, std::min(gh - 1, (int)((loz - minz) / ch))), iz1 = std::max(0, std::min(gh - 1, (int)((hiz - minz) / ch)));
+          	bool moved = false;
+          	for(int pass = 0; pass < 2; pass++){	//Two passes: pushed out of one wall, a corner wall may still need pushing.
+          		bool any = false;
+          		for(int iz = iz0; iz <= iz1; iz++){
+          			for(int ix = ix0; ix <= ix1; ix++){
+          				const std::vector<int> &c = grid[(size_t)iz * gw + ix];
+          				for(size_t k = 0; k < c.size(); k++){
+          					const float *v = &tri[(size_t)c[k] * 9];
+          					const float *p = &pl[(size_t)c[k] * 4];
+          					float ds0 = p[0] * prev[0] + p[1] * prev[1] + p[2] * prev[2] + p[3];
+          					float ds1 = p[0] * cur[0] + p[1] * cur[1] + p[2] * cur[2] + p[3];
+          					float s = (fabsf(ds0) > 1e-4f) ? (ds0 > 0.0f ? 1.0f : -1.0f) : (ds1 >= 0.0f ? 1.0f : -1.0f);	//The side it came from.
+          					float sd = s * ds1;
+          					if(sd >= margin) continue;
+          					float q[3];
+          					if(ds0 * ds1 < 0.0f){	//Crossed the plane: where it went through.
+          						float t = ds0 / (ds0 - ds1);
+          						for(int a = 0; a < 3; a++) q[a] = prev[a] + (cur[a] - prev[a]) * t;
+          					}else{
+          						for(int a = 0; a < 3; a++) q[a] = cur[a] - p[a] * ds1;
+          					}
+          					bool in = true;
+          					for(int e = 0; e < 3 && in; e++){
+          						const float *a0 = &v[e * 3], *a1 = &v[((e + 1) % 3) * 3];
+          						float ex = a1[0] - a0[0], ey = a1[1] - a0[1], ez = a1[2] - a0[2];
+          						float wx = q[0] - a0[0], wy = q[1] - a0[1], wz = q[2] - a0[2];
+          						float cx = ey * wz - ez * wy, cy = ez * wx - ex * wz, cz = ex * wy - ey * wx;
+          						float len = sqrtf(ex * ex + ey * ey + ez * ez);
+          						if(cx * p[0] + cy * p[1] + cz * p[2] < -0.05f * len) in = false;	//A little slack at the edges so no gap opens between triangles.
+          					}
+          					if(!in) continue;
+          					float push = margin - sd;
+          					cur[0] += p[0] * s * push;
+          					cur[1] += p[1] * s * push;
+          					cur[2] += p[2] * s * push;
+          					moved = any = true;
+          				}
+          			}
+          		}
+          		if(!any) break;
+          	}
+          	return moved;
+          }
+          void WallAdd(WallSet *w){
+          	if(w) g_walls.push_back(w);
+          }
+          void WallRemove(WallSet *w){
+          	for(size_t i = 0; i < g_walls.size(); i++){
+          		if(g_walls[i] == w){
+          			g_walls.erase(g_walls.begin() + i);
+          			return;
+          		}
+          	}
+          }
+          bool WallActive(){
+          	return !g_walls.empty();
+          }
+          bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin){
+          	static const float FX[8] = {-1, 0, 1, 1, 1, 0, -1, -1}, FZ[8] = {-1, -1, -1, 0, 1, 1, 1, 0};	//The hull outline: corners and mid sides.
+          	static const float FH[2] = {0.2f, 0.7f};	//Heights above the hull bottom, as a fraction of the hull height.
+          	bool moved = false;
+          	for(int pass = 0; pass < 3; pass++){
+          		bool any = false;
+          		for(int k = 0; k < 8; k++){
+          			for(int h = 0; h < 2; h++){
+          				//The probe is a fixed mix of the 7 points: bottom centre + width + length + height.
+          				float c[7] = {0, 0.5f, 0, 0, 0.5f, 0, 0};
+          				float fx = FX[k] * 0.62f, fz = FZ[k] * 0.62f, fh = FH[h];
+          				c[3] += fx / 3.0f; c[4] += fx / 3.0f; c[5] += fx / 3.0f;
+          				c[0] -= fx / 3.0f; c[1] -= fx / 3.0f; c[2] -= fx / 3.0f;
+          				c[0] += fz * 0.5f; c[3] += fz * 0.5f; c[2] -= fz * 0.5f; c[5] -= fz * 0.5f;
+          				c[6] += fh; c[1] -= fh * 0.5f; c[4] -= fh * 0.5f;
+          				float cur[3] = {0, 0, 0}, prev[3] = {0, 0, 0}, den = 0.0f;
+          				for(int i = 0; i < 7; i++){
+          					for(int a = 0; a < 3; a++){
+          						cur[a] += c[i] * WP[i][a];
+          						prev[a] += c[i] * LWP[i][a];
+          					}
+          					den += c[i] * c[i];
+          				}
+          				float start[3] = {cur[0], cur[1], cur[2]};
+          				bool hit = false;
+          				for(size_t s = 0; s < g_walls.size(); s++) if(g_walls[s]->Probe(prev, cur, margin)) hit = true;
+          				if(!hit) continue;
+          				float d[3] = {cur[0] - start[0], cur[1] - start[1], cur[2] - start[2]};
+          				float dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+          				if(dl > 2.0f) for(int a = 0; a < 3; a++) d[a] *= 2.0f / dl;	//Never fling the tank, even if it starts inside a wall.
+          				for(int i = 0; i < 7; i++)
+          					for(int a = 0; a < 3; a++) WP[i][a] += d[a] * c[i] / den;	//Move the 7 points so that the probe moves by d.
+          				moved = any = true;
+          			}
+          		}
+          		if(!any) break;
+          	}
+          	return moved;
+          }
+          '''
+
+          p = "src/game/Physics.h"
+          s, crlf = load(p)
+          s = s.rstrip("\n") + "\n" + DECL
+          save(p, s, crlf)
+          p = "src/game/Physics.cpp"
+          s, crlf = load(p)
+          s = once(s, "//Ground height for a wheel at (x, y = minus world z) that is at height yref", IMPL + "//Ground height for a wheel at (x, y = minus world z) that is at height yref", "Physics.cpp walls impl")
+          s = once(s, "\t//Average WPs to find new Position and Rotation.\n", """\tif(WallActive()){	//The hull against the walls of buildings.
+          		float ww[7][3], lw[7][3];
+          		for(int k = 0; k < 7; k++){
+          			ww[k][0] = WP[k].x; ww[k][1] = WP[k].y; ww[k][2] = WP[k].z;
+          			lw[k][0] = LastWP[k].x; lw[k][1] = LastWP[k].y; lw[k][2] = LastWP[k].z;
+          		}
+          		if(WallResolve(ww, lw, 0.15f)){
+          			for(int k = 0; k < 7; k++){ WP[k].x = ww[k][0]; WP[k].y = ww[k][1]; WP[k].z = ww[k][2]; }
+          		}
+          	}
+          	//Average WPs to find new Position and Rotation.\n""", "Physics.cpp hook")
+          save(p, s, crlf)
+          print("ok: Physics - hull against walls")
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "\tCStr type_smoke, type_deathexplo;\n", "\tCStr type_smoke, type_deathexplo, type_walls;\n", "header type_walls")
+          s = once(s, "\tFloorSet *floorset;\n", "\tFloorSet *floorset;\n\tWallSet *wallset;\n", "header wallset")
+          s = once(s, "\tvoid DropFloor();\n", "\tvoid DropFloor();\n\tvoid RegisterWalls();\n\tvoid DropWalls();\n", "header methods")
+          save(p, s, crlf)
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, "\t\tif(cfg->FindKey(\"floor\")){ float fv = 0.0f; cfg->GetFloatVal(&fv); type_floor = (fv != 0.0f); }\n",
+           "\t\tif(cfg->FindKey(\"floor\")){ float fv = 0.0f; cfg->GetFloatVal(&fv); type_floor = (fv != 0.0f); }\n\t\tif(cfg->FindKey(\"walls\")) cfg->GetStringVal(type_walls);\n", "config walls")
+          s = once(s, "\tspawned = false;\n\tfloorset = NULL;\n", "\tspawned = false;\n\tfloorset = NULL;\n\twallset = NULL;\n", "ctor wallset")
+          s = once(s, "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n}\n", "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n\tDropWalls();\n}\n", "destructor")
+          s = once(s, "void EntityBuilding::DropFloor(){\n", """void EntityBuilding::DropWalls(){
+          	if(wallset){
+          		WallRemove(wallset);
+          		delete wallset;
+          		wallset = NULL;
+          	}
+          }
+          void EntityBuilding::RegisterWalls(){	//The triangles of the wall mesh (written by the map exporter from the COLLIDER objects), in world space.
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	DropWalls();
+          	if(TP->type_walls.len() <= 0) return;
+          	Mesh *m = VW->GetMesh(TP->type_walls, 1.0, false);
+          	if(!m || !m->Vertex || !m->Poly){
+          		OutputDebugLog("Building: wall mesh not found, so this building has no wall collision. Check the walls = line of its .ent file.\\n");
+          		return;
+          	}
+          	std::vector<float> t;
+          	for(int i = 0; i < m->nPoly; i++){
+          		int idx[3] = {m->Poly[i].Points[0], m->Poly[i].Points[1], m->Poly[i].Points[2]};
+          		if(idx[0] < 0 || idx[1] < 0 || idx[2] < 0 || idx[0] >= m->nVertex || idx[1] >= m->nVertex || idx[2] >= m->nVertex) continue;
+          		for(int k = 0; k < 3; k++){
+          			t.push_back(Position[0] + m->Vertex[idx[k]][0]);
+          			t.push_back(Position[1] + m->Vertex[idx[k]][1]);
+          			t.push_back(Position[2] + m->Vertex[idx[k]][2]);
+          		}
+          	}
+          	wallset = new WallSet();
+          	wallset->Build(t);
+          	WallAdd(wallset);
+          	char lb[160]; sprintf(lb, "Building: wall collision registered, %d of %d triangles are steep enough to be walls\\n", (int)(wallset->tri.size() / 9), (int)(t.size() / 9)); OutputDebugLog(lb);
+          }
+          void EntityBuilding::DropFloor(){
+          """, "wall methods")
+          s = once(s, "\t\tRaiseGround();\n\t\tfor(int i = 0; i < nbox; i++){\t//With real terrain walls the boxes are only for shell hits.\n\t\t\tEntityBase *b = VW->GetEntity(boxes[i]);\n\t\t\tif(b) ((EntityBldgBox*)b)->tanksolid = (nfoot == 0);\n",
+           "\t\tRaiseGround();\n\t\tRegisterWalls();\n\t\tfor(int i = 0; i < nbox; i++){\t//With real walls (terrain or triangles) the boxes are only for shell hits.\n\t\t\tEntityBase *b = VW->GetEntity(boxes[i]);\n\t\t\tif(b) ((EntityBldgBox*)b)->tanksolid = (nfoot == 0 && !wallset);\n", "spawn")
+          s = once(s, "\t\tDropFloor();\n\t\tRestoreGround();\n", "\t\tDropFloor();\n\t\tDropWalls();\n\t\tRestoreGround();\n", "collapse")
+          save(p, s, crlf)
+          print("ok: EntityTank - building walls")
           PYEOF
 
       - name: Install zlib (32-bit)
