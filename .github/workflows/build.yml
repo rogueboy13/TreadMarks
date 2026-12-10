@@ -4070,12 +4070,22 @@ jobs:
           	}
           	return best;
           }
-          //Ground height for a wheel or shell at (x, y = minus world z) that is at height yref: the terrain, or a floor that is not above yref.
+          //Ground height for a wheel at (x, y = minus world z) that is at height yref: the terrain, or a floor that is not above yref.
+          //The terrain is smooth across one cell, so a cliff is always a one cell wide slope and the wheel physics relies on that. Floors get the
+          //same treatment: the floor and terrain heights at the four corners of the 1 x 1 cell are blended, so a deck edge is a short slope, not a sheer drop.
           static inline float FGetF(Terrain *map, float x, float y, float yref){
           	float h = map->FGetI(x, y);
           	if(g_floors.empty()) return h;
-          	float f = FloorQuery(x, -y, yref);
-          	return f > h ? f : h;
+          	float z = -y;
+          	float cx = floorf(x - 0.5f) + 0.5f, cz = floorf(z - 0.5f) + 0.5f;	//Corners half a cell off, so the slope sits on the edge, not outside it.
+          	float f00 = FloorQuery(cx, cz, yref), f10 = FloorQuery(cx + 1.0f, cz, yref);
+          	float f01 = FloorQuery(cx, cz + 1.0f, yref), f11 = FloorQuery(cx + 1.0f, cz + 1.0f, yref);
+          	if(f00 < -1e8f && f10 < -1e8f && f01 < -1e8f && f11 < -1e8f) return h;	//No floor near: plain terrain.
+          	float h00 = std::max(f00, map->FGetI(cx, -cz)), h10 = std::max(f10, map->FGetI(cx + 1.0f, -cz));
+          	float h01 = std::max(f01, map->FGetI(cx, -(cz + 1.0f))), h11 = std::max(f11, map->FGetI(cx + 1.0f, -(cz + 1.0f)));
+          	float tx = x - cx, tz = z - cz;
+          	float r = (h00 * (1.0f - tx) + h10 * tx) * (1.0f - tz) + (h01 * (1.0f - tx) + h11 * tx) * tz;
+          	return std::max(r, h);	//Never below the terrain itself.
           }
           '''
 
