@@ -3516,7 +3516,7 @@ jobs:
           	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
           	for(int i = 0; i < n; i++){	//Dark crud puffs, the same effect the treads kick up, rising.
           		float r1 = (float)rand() / (float)RAND_MAX - 0.5f, r2 = (float)rand() / (float)RAND_MAX - 0.5f, r3 = (float)rand() / (float)RAND_MAX;
-          		Vec3 p = {x + r1 * 3.0f, y, z + r2 * 3.0f};
+          		Vec3 p = {x + r1 * 6.0f, y, z + r2 * 6.0f};
           		Vec3 v = {0.0f, 4.0f + r3 * 5.0f, 0.0f};
           		VW->AddEntity("crud", TP->type_smoke, p, NULL, v, 0, NULL, 0, 0);
           	}
@@ -3590,11 +3590,11 @@ jobs:
           		Vec3 p = {Position[0], Position[1] + h * 0.5f, Position[2]};
           		VW->AddEntity("explo", TP->type_deathexplo, p, NULL, NULL, 0, 0, 0, ADDENTITY_FORCENET);
           		if(TP->mesh){	//A burst of dark smoke across the whole building.
-          			for(int i = 0; i < 10; i++){
+          			for(int i = 0; i < 14; i++){
           				float rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX, ry = (float)rand() / (float)RAND_MAX;
           				Smoke(Position[0] + TP->mesh->BndMin[0] + (TP->mesh->BndMax[0] - TP->mesh->BndMin[0]) * rx,
           					Position[1] + 0.5f + h * ry * 0.7f,
-          					Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 3);
+          					Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 4);
           			}
           		}
           	}
@@ -3795,6 +3795,9 @@ jobs:
           open(d + "/BldgBox.ent", "wb").write(("#Voxel Entity File.\n#Invisible solid box that belongs to a building (see class = building).\n\n"
               "class = bldgbox\ntype = bldgbox\n\ncollide = 1\nmass = 100000\n").replace("\n", "\r\n").encode("latin1"))
           print("ok: Resources/entities/Mesh/BldgBox.ent")
+          os.makedirs("Resources/entities/Crud", exist_ok=True)
+          open("Resources/entities/Crud/BldgSmoke.ent", "wb").write('#Voxel Entity File.\n#Big dark smoke of a building that is hit or falls.\n\nclass = crud\nType = bldgsmoke\n#The type of the entity.\n\nTexture = Sprites/Particles3.bmp\n#Particle image texture to use (two images across main diagonal).\nAlphaGrad = 2\n\nwidth = 2.5\nheight = 2.5\n#sprite width and height, which will be the particle width and height.\n\nstartrad = 0.6\nendrad = 6\n#Starting and ending radii.\n\ntimetolive = 2600\n#default msecs to live.\n\nfade = 0.9\nendfade = 0.0\nfadebias = 0.6\n\n#number of particles in crud (default)\nparticles = 30\n\n#percentage of source texture color to use in crud color.\ncolorfade = 0.5\n'.replace("\n", "\r\n").encode("latin1"))
+          print("ok: Resources/entities/Crud/BldgSmoke.ent")
           PYEOF
 
       - name: Menus (mouse wheel scrolls lists, right click steps backwards)
