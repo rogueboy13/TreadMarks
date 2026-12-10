@@ -3420,6 +3420,7 @@ jobs:
           class EntityBldgBox : public EntityMesh {
           public:
           	EntityGID parent;
+          	bool tanksolid;	//False when the building's walls are real terrain: tanks then ignore the box (shells still hit it).
           public:
           	EntityBldgBox(EntityTypeBase *et, Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
           	bool CollisionWith(EntityBase *collider, Vec3 colpnt);
@@ -3600,6 +3601,10 @@ jobs:
           			}
           		}
           		RaiseGround();
+          		for(int i = 0; i < nbox; i++){	//With real terrain walls the boxes are only for shell hits.
+          			EntityBase *b = VW->GetEntity(boxes[i]);
+          			if(b) ((EntityBldgBox*)b)->tanksolid = (nfoot == 0);
+          		}
           		for(int i = 0; i < TP->type_nparts && nparts < 16; i++){
           			EntityBase *b = VW->AddEntity("mesh", TP->type_part[i], Position, NULL, NULL, 0, 0, 0, ADDENTITY_NONET);
           			if(b) parts[nparts++] = b->GID;
@@ -3659,6 +3664,7 @@ jobs:
           	EntityMesh(et, Pos, Rot, Vel, id, flags){
           	CanCollide = true;
           	parent = 0;
+          	tanksolid = true;
           	for(int i = 0; i < 3; i++){	//The half sizes arrive in the velocity.
           		float h = (Vel != NULL) ? fabsf(Vel[i]) : 1.0f;
           		BoundMin[i] = -h;
@@ -3745,6 +3751,13 @@ jobs:
           save(p, s, crlf)
           print("ok: VoxelWorld - HeightRect")
 
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          old = "\t\t\twhile(col = VW->NextCollider(colpnt)){\n\t\t\t\t//Need to push away relative to collision point, for trees to work properly...\n"
+          s = once(s, old, old + "\t\t\t\tif(CmpLower(col->TypePtr->cname, \"bldgbox\") && !((EntityBldgBox*)col)->tanksolid) continue;\t//Building walls are terrain; the box is for shells.\n", "EntityRacetank.cpp collider loop")
+          save(p, s, crlf)
+          print("ok: EntityRacetank.cpp - tanks ignore building boxes when the walls are terrain")
+
           p = "src/game/CfgParse.cpp"
           s, crlf = load(p)
           old = "\t\t\tfwrite(text, strlen(text), 1, tlog.f);\n"
@@ -3758,6 +3771,152 @@ jobs:
           open(d + "/BldgBox.ent", "wb").write(("#Voxel Entity File.\n#Invisible solid box that belongs to a building (see class = building).\n\n"
               "class = bldgbox\ntype = bldgbox\n\ncollide = 1\nmass = 100000\n").replace("\n", "\r\n").encode("latin1"))
           print("ok: Resources/entities/Mesh/BldgBox.ent")
+          PYEOF
+
+      - name: Menus (mouse wheel scrolls lists, right click steps backwards)
+        shell: bash
+        run: |
+          # Menus: the mouse wheel scrolls lists, and a right click steps a chooser (skin, tank, limits, video and sound options) backwards.
+          python - <<'PYEOF'
+          import re, sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          # ---- VoxelWorld: wheel and right button state
+          p = "src/game/VoxelWorld.h"
+          s, crlf = load(p)
+          s = once(s, "\tint mousebutton, mouseclicked, mousereleased;\n", "\tint mousebutton, mouseclicked, mousereleased;\n\tint mousewheel, mouserclicked, mouserreleased, activatedright;\n", "VoxelWorld.h members")
+          s = once(s, "\tvoid ClearMouseFlags();\n", "\tvoid ClearMouseFlags();\n"
+            "\tvoid InputMouseWheel(int d);\tint GetMouseWheel();\tvoid ConsumeMouseWheel();\t//Menu scrolling: +1 per notch away from you.\n"
+            "\tvoid InputMouseRClicked(int b);\tvoid InputMouseRReleased(int b);\tint GetMouseRClicked();\tint GetMouseRReleased();\n"
+            "\tvoid SetActivatedRight(int r);\tint GetActivatedRight();\t//True when the last GUI activation was a right click.\n", "VoxelWorld.h methods")
+          save(p, s, crlf)
+          p = "src/game/VoxelWorld.cpp"
+          s, crlf = load(p)
+          s = once(s, "\tmouseclicked = mousereleased = 0;\n\t//\n\tDefClientEntType = 0;\n", "\tmouseclicked = mousereleased = 0;\n\tmousewheel = mouserclicked = mouserreleased = activatedright = 0;\n\t//\n\tDefClientEntType = 0;\n", "VoxelWorld.cpp init")
+          s = once(s, "void VoxelWorld::SetActivated(EntityGID gid){\n\tguiactivated = gid;\n}\n", "void VoxelWorld::SetActivated(EntityGID gid){\n\tguiactivated = gid;\n\tactivatedright = 0;\n}\n", "VoxelWorld.cpp SetActivated")
+          s = once(s, "void VoxelWorld::ClearMouseFlags(){\n\tmouseclicked = mousereleased = 0;\n}\n",
+           "void VoxelWorld::ClearMouseFlags(){\n\tmouseclicked = mousereleased = 0;\n\tmousewheel = mouserclicked = mouserreleased = 0;\n}\n"
+           "void VoxelWorld::InputMouseWheel(int d){ mousewheel += d; }\n"
+           "int VoxelWorld::GetMouseWheel(){ return mousewheel; }\n"
+           "void VoxelWorld::ConsumeMouseWheel(){ mousewheel = 0; }\n"
+           "void VoxelWorld::InputMouseRClicked(int b){ mouserclicked = b; if(b) mouserreleased = 0; }\n"
+           "void VoxelWorld::InputMouseRReleased(int b){ mouserreleased = b; }\n"
+           "int VoxelWorld::GetMouseRClicked(){ return mouserclicked; }\n"
+           "int VoxelWorld::GetMouseRReleased(){ return mouserreleased; }\n"
+           "void VoxelWorld::SetActivatedRight(int r){ activatedright = r; }\n"
+           "int VoxelWorld::GetActivatedRight(){ return activatedright; }\n", "VoxelWorld.cpp ClearMouseFlags")
+          save(p, s, crlf)
+          print("ok: VoxelWorld - wheel and right button state")
+
+          # ---- TankGame: feed the events in
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, "case sf::Event::MouseWheelScrolled: if(sfmlEvent.mouseWheelScroll.delta != 0.0f) GetInputState()->WeaponSel =",
+           "case sf::Event::MouseWheelScrolled: if(sfmlEvent.mouseWheelScroll.delta != 0.0f) GetVW()->InputMouseWheel(sfmlEvent.mouseWheelScroll.delta > 0.0f ? 1 : -1); if(sfmlEvent.mouseWheelScroll.delta != 0.0f) GetInputState()->WeaponSel =", "TankGame.cpp wheel event")
+          old = "\t\t\tif(in == \"Mouse L\"){\n\t\t\t\tif(type){\n\t\t\t\t\tVW.InputMouseClicked(1);\n\t\t\t\t\tVW.InputMouseButton(1);\n\t\t\t\t}else{\n\t\t\t\t\tVW.InputMouseReleased(1);\n\t\t\t\t\tVW.InputMouseButton(0);\n\t\t\t\t}\n\t\t\t}\n"
+          s = once(s, old, old + "\t\t\tif(in == \"Mouse R\"){\n\t\t\t\tif(type) VW.InputMouseRClicked(1);\n\t\t\t\telse VW.InputMouseRReleased(1);\n\t\t\t}\n", "TankGame.cpp Mouse R")
+          save(p, s, crlf)
+          print("ok: TankGame.cpp - wheel and right button events")
+
+          # ---- EntityGUI: right click activation (only for buttons that ask for it) and wheel scrolling of lists
+          p = "src/game/EntityGUI.h"
+          s, crlf = load(p)
+          s = once(s, "#define ATT_CLICKED\t\t0x37f10008\n", "#define ATT_CLICKED\t\t0x37f10008\n#define ATT_GUI_RIGHTOK\t0x37f10010\t//SetInt 1: this button also reacts to a right click.\n", "EntityGUI.h define")
+          s = once(s, "\tint clicked, activated, mouseover;\n", "\tint clicked, activated, mouseover, rightok, rclicked;\n", "EntityGUI.h members")
+          save(p, s, crlf)
+          p = "src/game/EntityGUI.cpp"
+          s, crlf = load(p)
+          s = once(s, "\tclicked = 0;\n\tmouseover = 0;\n\tactivated = 0;\n\tniceremove = 0;\n", "\tclicked = 0;\n\tmouseover = 0;\n\tactivated = 0;\n\trightok = rclicked = 0;\n\tniceremove = 0;\n", "EntityGUI.cpp ctor")
+          s = once(s, "\t\t\tif(VW->GetMouseReleased()){\n\t\t\t\tif(clicked){\n\t\t\t\t\tactivated = 1;\n\t\t\t\t\tVW->SetActivated(GID);\n\t\t\t\t\tif(TP->type_clicksound.len() > 0) VW->AddEntity(\"sound\", TP->type_clicksound, Position, Rotation, Velocity, 0, 0, 0, 0);\n\t\t\t\t}\n\t\t\t}\n",
+           "\t\t\tif(VW->GetMouseReleased()){\n\t\t\t\tif(clicked){\n\t\t\t\t\tactivated = 1;\n\t\t\t\t\tVW->SetActivated(GID);\n\t\t\t\t\tif(TP->type_clicksound.len() > 0) VW->AddEntity(\"sound\", TP->type_clicksound, Position, Rotation, Velocity, 0, 0, 0, 0);\n\t\t\t\t}\n\t\t\t}\n"
+           "\t\t\tif(rightok){\t//Right click: the same activation, flagged as backwards.\n\t\t\t\tif(VW->GetMouseRClicked()) rclicked = 1;\n"
+           "\t\t\t\tif(VW->GetMouseRReleased() && rclicked){\n\t\t\t\t\trclicked = 0;\n\t\t\t\t\tactivated = 1;\n\t\t\t\t\tVW->SetActivated(GID);\n\t\t\t\t\tVW->SetActivatedRight(1);\n"
+           "\t\t\t\t\tif(TP->type_clicksound.len() > 0) VW->AddEntity(\"sound\", TP->type_clicksound, Position, Rotation, Velocity, 0, 0, 0, 0);\n\t\t\t\t}\n\t\t\t}\n", "EntityGUI.cpp right activation")
+          s = once(s, "\t\t\tif(VW->GetMouseButton() == 0 || VW->GetMouseReleased() || VW->GetMouseClicked()){\n\t\t\t\t//Any mouse activity outside of button.\n\t\t\t\tclicked = 0;\n\t\t\t\tactivated = 0;\n\t\t\t}\n",
+           "\t\t\tif(VW->GetMouseButton() == 0 || VW->GetMouseReleased() || VW->GetMouseClicked()){\n\t\t\t\t//Any mouse activity outside of button.\n\t\t\t\tclicked = 0;\n\t\t\t\tactivated = 0;\n\t\t\t}\n\t\t\tif(VW->GetMouseRReleased() || VW->GetMouseRClicked()) rclicked = 0;\n", "EntityGUI.cpp outside")
+          s = once(s, "bool EntityGUI::SetInt(int type, int val){\n", "bool EntityGUI::SetInt(int type, int val){\n\tif(type == ATT_GUI_RIGHTOK){ rightok = val; return true; }\n", "EntityGUI.cpp SetInt")
+          old = "\tscroll = CLAMP(scroll, 0, std::max(0, listlen - height));\n\tint oriscroll = scroll;\n"
+          s = once(s, old, "\t{\t//Mouse wheel over the list scrolls it three lines a notch.\n\t\tint wh = VW->GetMouseWheel();\n\t\tif(wh != 0){\n\t\t\tfloat mx = VW->GetMouseX(), my = VW->GetMouseY();\n"
+           "\t\t\tif(mx >= Position[0] && mx < Position[0] + Rotation[0] * (float)width && my >= Position[1] && my < Position[1] + Rotation[1] * (float)(height + 2)){\n"
+           "\t\t\t\tscroll -= wh * 3;\n\t\t\t\tVW->ConsumeMouseWheel();\n\t\t\t}\n\t\t}\n\t}\n" + old, "EntityGUI.cpp listbox wheel")
+          save(p, s, crlf)
+          print("ok: EntityGUI - right click and wheel")
+
+          # ---- TankGUI: which buttons take a right click, and the backwards steps
+          p = "src/game/TankGUI.cpp"
+          s, crlf = load(p)
+          helper = '''bool GuiRightClick = false;	//True while handling a button that was right clicked: step backwards.
+          static bool GuiRightClickOK(int b){
+          	switch(b){
+          	case BID_TankSkin: case BID_TeamTankTeam: case BID_TeamTankSkin: case BID_BotTankType: case BID_BotTankSkin: case BID_TeamTankType:
+          	case BID_TimeLimitToggle: case BID_FragLimitToggle: case BID_AITanksToggle: case BID_LapsToggle: case BID_DelayToggle:
+          	case BID_LimitTypes: case BID_Skill: case BID_Res: case BID_Dust: case BID_Quality: case BID_ViewDist: case BID_SoundVol: case BID_MusicVol:
+          	case BID_StickXAxis: case BID_StickYAxis: case BID_StickZAxis: case BID_StickRAxis: case BID_StickUAxis: case BID_StickVAxis:
+          	case BID_StickHatX: case BID_StickHatY:
+          		return true;
+          	}
+          	return false;
+          }
+          '''
+          s = once(s, "EntityBase *GuiEnt(const char *c, const char *t, Vec3 pos, Vec3 rot, Vec3 vel, const char *txt, int but,\n", helper + "EntityBase *GuiEnt(const char *c, const char *t, Vec3 pos, Vec3 rot, Vec3 vel, const char *txt, int but,\n", "TankGUI.cpp helper")
+          s = once(s, "\t\tGUISlot[NextSlot].button = but;\n\t\tif(txt && !firsttimetextonly) e->SetString(ATT_TEXT_STRING, txt);\n", "\t\tGUISlot[NextSlot].button = but;\n\t\tif(!strcmp(c, \"guibutton\")) e->SetInt(ATT_GUI_RIGHTOK, GuiRightClickOK(but) ? 1 : 0);\n\t\tif(txt && !firsttimetextonly) e->SetString(ATT_TEXT_STRING, txt);\n", "TankGUI.cpp GuiEnt")
+          s = once(s, "\tEntityGID a = CTankGame::Get().GetVW()->GetActivated();\n\tCTankGame::Get().GetVW()->SetActivated(NULL);\n\tif(a){\n\t\tfor(int i = 0; i < MAX_SLOTS; i++){\n\t\t\tif(GUISlot[i].gid == a){\n",
+           "\tEntityGID a = CTankGame::Get().GetVW()->GetActivated();\n\tbool rightact = CTankGame::Get().GetVW()->GetActivatedRight() != 0;\n\tCTankGame::Get().GetVW()->SetActivated(NULL);\n\tGuiRightClick = false;\n\tif(a){\n\t\tfor(int i = 0; i < MAX_SLOTS; i++){\n\t\t\tif(GUISlot[i].gid == a){\n\t\t\t\tGuiRightClick = rightact && GuiRightClickOK(GUISlot[i].button);\n", "TankGUI.cpp Activated")
+          RC = "GuiRightClick"
+          s = once(s, "CTankGame::Get().GetSettings()->TankSkin = (CTankGame::Get().GetSettings()->TankSkin + 1) % ns;", "CTankGame::Get().GetSettings()->TankSkin = (CTankGame::Get().GetSettings()->TankSkin + (GuiRightClick ? ns - 1 : 1)) % ns;", "tank skin")
+          s = once(s, "tg.GetSettings()->TeamTankSel = (tg.GetSettings()->TeamTankSel + 1) % nt;", "tg.GetSettings()->TeamTankSel = (tg.GetSettings()->TeamTankSel + (GuiRightClick ? nt - 1 : 1)) % nt;", "team select")
+          s = once(s, "\t\tint sk = tg.GetSettings()->TeamSkin[ts] + 1;\t//Random, 1, 2 ... then back to Random.\n\t\tif(sk >= nsk) sk = -1;\n", "\t\tint sk = tg.GetSettings()->TeamSkin[ts] + (GuiRightClick ? -1 : 1);\t//Random, 1, 2 ... then back to Random.\n\t\tif(sk >= nsk) sk = -1;\n\t\tif(sk < -1) sk = nsk - 1;\n", "team skin")
+          s = once(s, "\t\tint bsk = tg.GetSettings()->BotSkin + 1;\t//Random, 1, 2 ... then back to Random.\n\t\tif(bsk >= bnsk) bsk = -1;\n", "\t\tint bsk = tg.GetSettings()->BotSkin + (GuiRightClick ? -1 : 1);\t//Random, 1, 2 ... then back to Random.\n\t\tif(bsk >= bnsk) bsk = -1;\n\t\tif(bsk < -1) bsk = bnsk - 1;\n", "bot skin")
+          back = "if(GuiRightClick){ cur = (cur < 0) ? tg.GetNumTankTypes() - 1 : cur - 1; if(cur < 0) cur = tg.GetNumTankTypes(); } else cur++;\n"
+          s = once(s, "\t\tcur++;\n\t\tif(cur >= tg.GetNumTankTypes()) tg.GetSettings()->BotTank = CStr();", "\t\t" + back + "\t\tif(cur >= tg.GetNumTankTypes()) tg.GetSettings()->BotTank = CStr();", "bot tank type")
+          s = once(s, "\t\tcur++;\n\t\tif(cur >= tg.GetNumTankTypes()) tg.GetSettings()->TeamTank[ts] = CStr();", "\t\t" + back + "\t\tif(cur >= tg.GetNumTankTypes()) tg.GetSettings()->TeamTank[ts] = CStr();", "team tank type")
+          for nm in ("TimeLimit", "FragLimit"):
+              pass
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->TimeLimit = ((CTankGame::Get().GetSettings()->TimeLimit / 10) + 1) * 10;\n\t\tif(CTankGame::Get().GetSettings()->TimeLimit > 60)\n\t\t\tCTankGame::Get().GetSettings()->TimeLimit = 0;\n",
+           "\t\tif(GuiRightClick){ int tl = CTankGame::Get().GetSettings()->TimeLimit; CTankGame::Get().GetSettings()->TimeLimit = (tl <= 0) ? 60 : ((tl - 1) / 10) * 10; break; }\n"
+           "\t\tCTankGame::Get().GetSettings()->TimeLimit = ((CTankGame::Get().GetSettings()->TimeLimit / 10) + 1) * 10;\n\t\tif(CTankGame::Get().GetSettings()->TimeLimit > 60)\n\t\t\tCTankGame::Get().GetSettings()->TimeLimit = 0;\n", "time limit")
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->FragLimit = ((CTankGame::Get().GetSettings()->FragLimit / 10) + 1) * 10;\n",
+           "\t\tif(GuiRightClick){ int fl = CTankGame::Get().GetSettings()->FragLimit; CTankGame::Get().GetSettings()->FragLimit = (fl <= 0) ? 60 : ((fl - 1) / 10) * 10; break; }\n"
+           "\t\tCTankGame::Get().GetSettings()->FragLimit = ((CTankGame::Get().GetSettings()->FragLimit / 10) + 1) * 10;\n", "frag limit")
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->AIAutoFillCount = (CTankGame::Get().GetSettings()->AIAutoFillCount & (~1)) + 2;\n",
+           "\t\tif(GuiRightClick){ int ac = (CTankGame::Get().GetSettings()->AIAutoFillCount & (~1)) - 2; CTankGame::Get().GetSettings()->AIAutoFillCount = (ac < 2) ? 8 : ac; break; }\n"
+           "\t\tCTankGame::Get().GetSettings()->AIAutoFillCount = (CTankGame::Get().GetSettings()->AIAutoFillCount & (~1)) + 2;\n", "ai tanks")
+          s = once(s, "\tcase BID_LapsToggle :\n\t\tCTankGame::Get().GetSettings()->Laps++;\n", "\tcase BID_LapsToggle :\n\t\tif(GuiRightClick){ CTankGame::Get().GetSettings()->Laps--; if(CTankGame::Get().GetSettings()->Laps < 1) CTankGame::Get().GetSettings()->Laps = 3; break; }\n\t\tCTankGame::Get().GetSettings()->Laps++;\n", "laps")
+          s = once(s, "\t\tif(CTankGame::Get().GetSettings()->StartDelay == 5) CTankGame::Get().GetSettings()->StartDelay = 10;\n",
+           "\t\tif(GuiRightClick){ int &sd = CTankGame::Get().GetSettings()->StartDelay; sd = (sd == 120) ? 60 : (sd == 60) ? 30 : (sd == 30) ? 20 : (sd == 20) ? 10 : (sd == 10) ? 5 : 120; break; }\n"
+           "\t\tif(CTankGame::Get().GetSettings()->StartDelay == 5) CTankGame::Get().GetSettings()->StartDelay = 10;\n", "start delay")
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->LimitTankTypes++;\n", "\t\tif(GuiRightClick){ CTankGame::Get().GetSettings()->LimitTankTypes--; if(CTankGame::Get().GetSettings()->LimitTankTypes < 0) CTankGame::Get().GetSettings()->LimitTankTypes = 2; break; }\n\t\tCTankGame::Get().GetSettings()->LimitTankTypes++;\n", "limit types")
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->EnemySkill = (float)((int)(CTankGame::Get().GetSettings()->EnemySkill * 5.0f + 0.5f) + 1) * 0.2f;\n",
+           "\t\tif(GuiRightClick){ float sk = (float)((int)(CTankGame::Get().GetSettings()->EnemySkill * 5.0f + 0.5f) - 1) * 0.2f; CTankGame::Get().GetSettings()->EnemySkill = (sk < -0.01f) ? 1.0f : sk; break; }\n"
+           "\t\tCTankGame::Get().GetSettings()->EnemySkill = (float)((int)(CTankGame::Get().GetSettings()->EnemySkill * 5.0f + 0.5f) + 1) * 0.2f;\n", "enemy skill")
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->GraphicsSettings.Particles += 0.25f;\n", "\t\tif(GuiRightClick){ CTankGame::Get().GetSettings()->GraphicsSettings.Particles -= 0.25f; if(CTankGame::Get().GetSettings()->GraphicsSettings.Particles < 0.2f) CTankGame::Get().GetSettings()->GraphicsSettings.Particles = 1.0f; break; }\n\t\tCTankGame::Get().GetSettings()->GraphicsSettings.Particles += 0.25f;\n", "dust")
+          s = once(s, "if(intq > 10) intq = 1;\n", "if(GuiRightClick){ intq -= 2; if(intq < 1) intq = 10; }\n\t\tif(intq > 10) intq = 1;\n", "quality")
+          s = once(s, "\t\tintv += 250; if(intv > 1000) intv = 250;\n", "\t\tif(GuiRightClick){ intv -= 250; if(intv < 250) intv = 1000; }\n\t\telse{ intv += 250; if(intv > 1000) intv = 250; }\n", "view distance")
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->SoundVol += 0.1f;\n\t\tif(CTankGame::Get().GetSettings()->SoundVol > 1.05f)\n\t\t\tCTankGame::Get().GetSettings()->SoundVol = 0.1f;\n",
+           "\t\tif(GuiRightClick){ CTankGame::Get().GetSettings()->SoundVol -= 0.1f; if(CTankGame::Get().GetSettings()->SoundVol < 0.05f) CTankGame::Get().GetSettings()->SoundVol = 1.0f; }\n\t\telse{\n\t\tCTankGame::Get().GetSettings()->SoundVol += 0.1f;\n\t\tif(CTankGame::Get().GetSettings()->SoundVol > 1.05f)\n\t\t\tCTankGame::Get().GetSettings()->SoundVol = 0.1f;\n\t\t}\n", "sound volume")
+          s = once(s, "\t\tCTankGame::Get().GetSettings()->MusicVol += 0.1f;\n\t\tif(CTankGame::Get().GetSettings()->MusicVol > 1.05f)\n\t\t\tCTankGame::Get().GetSettings()->MusicVol = 0.1f;\n",
+           "\t\tif(GuiRightClick){ CTankGame::Get().GetSettings()->MusicVol -= 0.1f; if(CTankGame::Get().GetSettings()->MusicVol < 0.05f) CTankGame::Get().GetSettings()->MusicVol = 1.0f; }\n\t\telse{\n\t\tCTankGame::Get().GetSettings()->MusicVol += 0.1f;\n\t\tif(CTankGame::Get().GetSettings()->MusicVol > 1.05f)\n\t\t\tCTankGame::Get().GetSettings()->MusicVol = 0.1f;\n\t\t}\n", "music volume")
+          s, n = re.subn(r"AxisMapping\[(\d)\] \+ 1\) % 6;", r"AxisMapping[\1] + (GuiRightClick ? 5 : 1)) % 6;", s)
+          if n != 8: sys.exit("PATCH FAILED: stick axes matched %d, expected 8" % n)
+          s = once(s, "\t\t\tbool bFound = false;\n\t\t\t\n\t\t\tfor(auto it = aResolutions.begin(); it != aResolutions.end(); ++it)\n",
+           "\t\t\tbool bFound = false;\n\t\t\t\n\t\t\tif(GuiRightClick && !aResolutions.empty()){\t//Previous resolution (the last one when already at the first).\n"
+           "\t\t\t\tauto cur = aResolutions.find(std::make_pair((unsigned int)CTankGame::Get().GetSettings()->GraphicsSettings.GLBWIDTH, (unsigned int)CTankGame::Get().GetSettings()->GraphicsSettings.GLBHEIGHT));\n"
+           "\t\t\t\tif(cur == aResolutions.end() || cur == aResolutions.begin()) cur = std::prev(aResolutions.end()); else --cur;\n"
+           "\t\t\t\tCTankGame::Get().GetSettings()->GraphicsSettings.GLBWIDTH = cur->first;\n\t\t\t\tCTankGame::Get().GetSettings()->GraphicsSettings.GLBHEIGHT = cur->second;\n\t\t\t\tbFound = true;\n\t\t\t}\n"
+           "\t\t\tif(!bFound) for(auto it = aResolutions.begin(); it != aResolutions.end(); ++it)\n", "resolution")
+          save(p, s, crlf)
+          print("ok: TankGUI.cpp - right click steps choosers backwards")
           PYEOF
 
       - name: Install zlib (32-bit)
