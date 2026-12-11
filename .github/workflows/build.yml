@@ -4289,11 +4289,30 @@ jobs:
           void WallRemove(WallSet *w);
           bool WallActive();
           //WP: the 7 world space points of a vehicle after this tick's movement (0..5 wheels, 6 roof), LWP the same points at the start of the tick.
-          bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin);
+          bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin, float fraction = 0.0f, float maxspeed = 0.0f);	//With fraction (seconds per step) and maxspeed the tank bounces off walls, harder the faster it hits, and a very hard hit can flip it.
+          bool WallTakeImpact(float *pos, float *strength, float *nrm);	//Strong wall hit since the last call (position, strength 0..1, outward direction), for sparks and sound.
           void WallDebug(const float (*WP)[3], const float (*LWP)[3], bool moved);	//Writes a few lines to the log while a vehicle is near a wall (to find out why walls do not work).
           //Wall cells: height map cells that a building raised well above the ground. The hull is kept out of them and wheels near them see the ground without the raised walls.
           void WallCellAdd(int x, int y, float top, int mw, int mh);
           void WallCellRemove(int x, int y);
+          //Shell collision: the exact triangles of a building (all of them, flat ones too), tested against the path of every shell and bullet.
+          class ShellSet{
+          public:
+          	std::vector<float> tri;	//Per triangle x0 y0 z0 x1 y1 z1 x2 y2 z2, world space.
+          	float minx, minz, maxx, maxz, cw, ch;
+          	int gw, gh;
+          	int owner;	//GID of the building.
+          	std::vector<std::vector<int> > grid;
+          public:
+          	ShellSet();
+          	void Build(const std::vector<float> &t);
+          	bool Segment(const float *a, const float *b, float *hit) const;
+          };
+          void ShellAdd(ShellSet *s);
+          void ShellRemove(ShellSet *s);
+          bool ShellActive();
+          bool ShellQuery(const float *a, const float *b, float *hit, int *owner);
+          bool WallCellNear(float x, float z, float y, float m);
           '''
           IMPL = r'''//------------------------------------------------------------------
           //Walls (see Physics.h)
@@ -4441,7 +4460,22 @@ jobs:
           		f[k] = WCellSolid(cx, cy, yref);
           		if(f[k]) nf++;
           	}
-          	if(nf == 0 || nf == 4) return h;
+          	if(nf == 0) return h;
+          	if(nf == 4){	//Deep inside a wall (a fast hit gets there in one step): use the ground at the nearest edge of the wall block.
+          		float best = h;
+          		bool found = false;
+          		for(int dir = 0; dir < 4; dir++){
+          			int dx = dir == 0 ? 1 : (dir == 1 ? -1 : 0), dy = dir == 2 ? 1 : (dir == 3 ? -1 : 0);
+          			for(int k = 1; k <= 12; k++){
+          				int cx = ix + dx * k, cy = iy + dy * k;
+          				if(WCellSolid(cx, cy, yref)) continue;
+          				float hh = map->FGetI((float)cx, (float)cy);
+          				if(!found || hh < best){ best = hh; found = true; }
+          				break;
+          			}
+          		}
+          		return found ? std::min(h, best) : h;
+          	}
           	for(int k = 0; k < 4; k++){
           		v[k] = map->FGetI((float)(ix + (k & 1)), (float)(iy + (k >> 1)));
           		if(!f[k] && v[k] < low) low = v[k];
@@ -4512,6 +4546,85 @@ jobs:
           	cur[2] = -ny;
           	return true;
           }
+          //Shell collision: the exact triangles of a building's collision mesh. A shell (or bullet) that flies through one of them hits the building.
+          ShellSet::ShellSet(){ minx = minz = maxx = maxz = 0.0f; cw = ch = 4.0f; gw = gh = 0; owner = 0; }
+          void ShellSet::Build(const std::vector<float> &t){
+          	tri = t;
+          	size_t n = tri.size() / 9;
+          	grid.clear();
+          	gw = gh = 0;
+          	if(n == 0) return;
+          	minx = minz = 1e30f; maxx = maxz = -1e30f;
+          	for(size_t i = 0; i < tri.size(); i += 3){
+          		minx = std::min(minx, tri[i]); maxx = std::max(maxx, tri[i]);
+          		minz = std::min(minz, tri[i + 2]); maxz = std::max(maxz, tri[i + 2]);
+          	}
+          	cw = ch = std::max(2.0f, std::max(maxx - minx, maxz - minz) / 40.0f);
+          	gw = (int)((maxx - minx) / cw) + 1;
+          	gh = (int)((maxz - minz) / ch) + 1;
+          	grid.assign((size_t)gw * gh, std::vector<int>());
+          	for(size_t i = 0; i < n; i++){
+          		const float *v = &tri[i * 9];
+          		float lx = std::min(v[0], std::min(v[3], v[6])), hx = std::max(v[0], std::max(v[3], v[6]));
+          		float lz = std::min(v[2], std::min(v[5], v[8])), hz = std::max(v[2], std::max(v[5], v[8]));
+          		int x0 = std::max(0, (int)((lx - minx) / cw)), x1 = std::min(gw - 1, (int)((hx - minx) / cw));
+          		int z0 = std::max(0, (int)((lz - minz) / ch)), z1 = std::min(gh - 1, (int)((hz - minz) / ch));
+          		for(int z = z0; z <= z1; z++) for(int x = x0; x <= x1; x++) grid[(size_t)z * gw + x].push_back((int)i);
+          	}
+          }
+          bool ShellSet::Segment(const float *a, const float *b, float *hit) const{	//First triangle (either side) the segment a..b passes through.
+          	if(gw <= 0) return false;
+          	float lx = std::min(a[0], b[0]), hx = std::max(a[0], b[0]), lz = std::min(a[2], b[2]), hz = std::max(a[2], b[2]);
+          	if(hx < minx - 0.5f || lx > maxx + 0.5f || hz < minz - 0.5f || lz > maxz + 0.5f) return false;
+          	int x0 = std::max(0, (int)floorf((lx - minx) / cw)), x1 = std::min(gw - 1, (int)floorf((hx - minx) / cw));
+          	int z0 = std::max(0, (int)floorf((lz - minz) / ch)), z1 = std::min(gh - 1, (int)floorf((hz - minz) / ch));
+          	float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+          	float best = 2.0f;
+          	for(int z = z0; z <= z1; z++){
+          		for(int x = x0; x <= x1; x++){
+          			const std::vector<int> &g = grid[(size_t)z * gw + x];
+          			for(size_t k = 0; k < g.size(); k++){
+          				const float *v = &tri[(size_t)g[k] * 9];
+          				float e1[3] = {v[3] - v[0], v[4] - v[1], v[5] - v[2]}, e2[3] = {v[6] - v[0], v[7] - v[1], v[8] - v[2]};
+          				float p[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
+          				float det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+          				if(fabsf(det) < 1e-9f) continue;
+          				float inv = 1.0f / det;
+          				float s[3] = {a[0] - v[0], a[1] - v[1], a[2] - v[2]};
+          				float u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inv;
+          				if(u < -0.001f || u > 1.001f) continue;
+          				float q[3] = {s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]};
+          				float w = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
+          				if(w < -0.001f || u + w > 1.001f) continue;
+          				float t = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
+          				if(t < 0.0f || t > 1.0f || t >= best) continue;
+          				best = t;
+          			}
+          		}
+          	}
+          	if(best > 1.0f) return false;
+          	for(int k = 0; k < 3; k++) hit[k] = a[k] + d[k] * best;
+          	return true;
+          }
+          static std::vector<ShellSet*> g_shells;
+          void ShellAdd(ShellSet *s){ if(s) g_shells.push_back(s); }
+          void ShellRemove(ShellSet *s){ for(size_t i = 0; i < g_shells.size(); i++) if(g_shells[i] == s){ g_shells.erase(g_shells.begin() + i); return; } }
+          bool ShellActive(){ return !g_shells.empty(); }
+          bool ShellQuery(const float *a, const float *b, float *hit, int *owner){	//The nearest hit among all buildings.
+          	float best = 1e30f;
+          	bool any = false;
+          	for(size_t i = 0; i < g_shells.size(); i++){
+          		float h[3];
+          		if(!g_shells[i]->Segment(a, b, h)) continue;
+          		float dd = (h[0] - a[0]) * (h[0] - a[0]) + (h[1] - a[1]) * (h[1] - a[1]) + (h[2] - a[2]) * (h[2] - a[2]);
+          		if(dd < best){ best = dd; any = true; hit[0] = h[0]; hit[1] = h[1]; hit[2] = h[2]; *owner = g_shells[i]->owner; }
+          	}
+          	return any;
+          }
+          bool WallCellNear(float x, float z, float y, float m){	//Is there a wall cell within m of this spot (used by the bots)?
+          	if(g_wcells <= 0) return false;
+          	return WCellInside(x, -z, y, m);
+          }
           void WallAdd(WallSet *w){
           	if(w) g_walls.push_back(w);
           }
@@ -4547,10 +4660,27 @@ jobs:
           bool WallActive(){
           	return !g_walls.empty() || g_wcells > 0;
           }
-          bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin){
+          //Last strong wall hit, for sparks and sound (see WallTakeImpact).
+          static bool g_imp = false;
+          static float g_impPos[3], g_impNrm[3], g_impV = 0.0f, g_impS = 0.0f;
+          bool WallTakeImpact(float *pos, float *strength, float *nrm){
+          	if(!g_imp) return false;
+          	g_imp = false;
+          	g_impV = 0.0f;
+          	for(int a = 0; a < 3; a++){ pos[a] = g_impPos[a]; nrm[a] = g_impNrm[a]; }
+          	*strength = g_impS;
+          	return true;
+          }
+          //Bounce: how much of the speed into the wall comes back (fraction at a crawl .. at full speed), and how hard a crash above FLIPSPEED lifts the side that hit (pitches or flips the tank).
+          #define WALL_BOUNCE_MIN 0.12f
+          #define WALL_BOUNCE_MAX 0.50f
+          #define WALL_FLIPSPEED 0.70f
+          #define WALL_FLIPLIFT 1.5f
+          bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin, float fraction, float maxspeed){
           	static const float FX[8] = {-1, 0, 1, 1, 1, 0, -1, -1}, FZ[8] = {-1, -1, -1, 0, 1, 1, 1, 0};	//The hull outline: corners and mid sides.
           	static const float FH[2] = {0.2f, 0.7f};	//Heights above the hull bottom, as a fraction of the hull height.
           	bool moved = false;
+          	float bestAp = 0.0f, bestN[3] = {0, 0, 0}, bestP[3] = {0, 0, 0};
           	for(int pass = 0; pass < 4; pass++){
           		bool any = false;
           		for(int k = 0; k < 8; k++){
@@ -4579,12 +4709,41 @@ jobs:
           				float dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
           				if(dl > 2.0f) for(int a = 0; a < 3; a++) d[a] *= 2.0f / dl;	//Never fling the tank, even if it starts inside a wall.
           				d[1] = 0.0f;	//Sideways only: a wall never lifts the tank.
+          				if(pass == 0){	//How fast this probe was going into the wall.
+          					float hl = sqrtf(d[0] * d[0] + d[2] * d[2]);
+          					if(hl > 1e-5f){
+          						float nx = d[0] / hl, nz = d[2] / hl;
+          						float ap = -((start[0] - prev[0]) * nx + (start[2] - prev[2]) * nz);
+          						if(ap > bestAp){ bestAp = ap; bestN[0] = nx; bestN[2] = nz; bestP[0] = cur[0]; bestP[1] = cur[1]; bestP[2] = cur[2]; }
+          					}
+          				}
           				for(int i = 0; i < 7; i++)
           					for(int a = 0; a < 3; a++) WP[i][a] += d[a];	//The whole hull moves by d (the points are refitted to a rigid body, so pushing a single point would mostly be lost).
           				moved = any = true;
           			}
           		}
           		if(!any) break;
+          	}
+          	if(bestAp > 0.0f && fraction > 0.0f && maxspeed > 0.0f){
+          		float v = bestAp / fraction;	//Metres per second into the wall.
+          		float sp = std::min(1.5f, v / maxspeed);
+          		if(v > 1.5f){
+          			float e = std::min(0.6f, (WALL_BOUNCE_MIN + (WALL_BOUNCE_MAX - WALL_BOUNCE_MIN) * std::min(1.0f, sp)) * bestAp);	//Bounce back, more the faster the hit.
+          			float lift = sp > WALL_FLIPSPEED ? (sp - WALL_FLIPSPEED) * maxspeed * fraction * WALL_FLIPLIFT : 0.0f;
+          			float cx = 0.0f, cz = 0.0f;
+          			for(int i = 0; i < 7; i++){ cx += WP[i][0] / 7.0f; cz += WP[i][2] / 7.0f; }
+          			for(int i = 0; i < 7; i++){
+          				if(lift > 0.0f && -((WP[i][0] - cx) * bestN[0] + (WP[i][2] - cz) * bestN[2]) > 0.0f) WP[i][1] += lift;	//The side that hit is thrown up.
+          				WP[i][0] += bestN[0] * e;
+          				WP[i][2] += bestN[2] * e;
+          			}
+          			moved = true;
+          			if(v > 2.0f && v / maxspeed * 100.0f > g_impV){
+          				g_imp = true; g_impV = v / maxspeed * 100.0f;
+          				for(int a = 0; a < 3; a++){ g_impPos[a] = bestP[a]; g_impNrm[a] = bestN[a]; }
+          				g_impS = std::min(1.0f, sp);
+          			}
+          		}
           	}
           	return moved;
           }
@@ -4603,7 +4762,7 @@ jobs:
           			ww[k][0] = WP[k].x; ww[k][1] = WP[k].y; ww[k][2] = WP[k].z;
           			lw[k][0] = LastWP[k].x; lw[k][1] = LastWP[k].y; lw[k][2] = LastWP[k].z;
           		}
-          		bool wmoved = WallResolve(ww, lw, 0.15f);
+          		bool wmoved = WallResolve(ww, lw, 0.15f, Fraction, MaxSpeed);
           		WallDebug(ww, lw, wmoved);
           		if(wmoved){
           			for(int k = 0; k < 7; k++){ WP[k].x = ww[k][0]; WP[k].y = ww[k][1]; WP[k].z = ww[k][2]; }
@@ -4702,6 +4861,118 @@ jobs:
           	DropCells();
           """, "restore marks")
           s = once(s, "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n\tDropWalls();\n}\n", "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n\tDropWalls();\n\tDropCells();\n}\n", "destructor cells")
+          save(p, s, crlf)
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "\t\tVW->CacheResources(\"sound\", \"thump1\");\n", "\t\tVW->CacheResources(\"sound\", \"thump1\");\n\t\tVW->CacheResources(\"crud\", \"OrangeSparks2\");\n", "cache sparks")
+          s = once(s, "\t\tVW->ListResources(\"sound\", \"thump1\");\n", "\t\tVW->ListResources(\"sound\", \"thump1\");\n\t\tVW->ListResources(\"crud\", \"OrangeSparks2\");\n", "list sparks")
+          s = once(s, "&turRot[1], TurretSteerVel, &VW->Map);\n", """&turRot[1], TurretSteerVel, &VW->Map);
+          			{	//A hard hit against a wall: sparks and a clang, more of both the harder the hit.
+          				float ip[3], inr[3], is = 0.0f;
+          				if(WallTakeImpact(ip, &is, inr)){
+          					int nsp = 3 + (int)(is * 12.0f);
+          					for(int q = 0; q < nsp; q++){
+          						float r1 = (float)rand() / (float)RAND_MAX - 0.5f, r2 = (float)rand() / (float)RAND_MAX - 0.5f, r3 = (float)rand() / (float)RAND_MAX;
+          						Vec3 sp = {ip[0], ip[1] + 0.3f, ip[2]};
+          						Vec3 sv = {inr[0] * (3.0f + r3 * 6.0f * is) - inr[2] * r1 * 8.0f, 2.0f + r3 * 7.0f * is, inr[2] * (3.0f + r3 * 6.0f * is) + inr[0] * r2 * 8.0f};
+          						VW->AddEntity("crud", "OrangeSparks2", sp, NULL, sv, 0, NULL, 0, 0);
+          					}
+          					if(is > 0.25f) VW->AddEntity("sound", "metal1", Position, NULL, NULL, 0, 0, 0, 0);
+          				}
+          			}
+          """, "impact sparks")
+          save(p, s, crlf)
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "CStr type_smoke, type_deathexplo, type_walls;", "CStr type_smoke, type_deathexplo, type_walls, type_shells;", "header shells type")
+          s = once(s, "\tWallSet *wallset;\n", "\tWallSet *wallset;\n\tShellSet *shellset;\n\tvoid RegisterShells();\n\tvoid DropShells();\n", "header shellset")
+          save(p, s, crlf)
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, "\t\tif(cfg->FindKey(\"walls\")) cfg->GetStringVal(type_walls);\n", "\t\tif(cfg->FindKey(\"walls\")) cfg->GetStringVal(type_walls);\n\t\tif(cfg->FindKey(\"shells\")) cfg->GetStringVal(type_shells);\n", "shells key")
+          s = once(s, "\tfloorset = NULL;\n\twallset = NULL;\n", "\tfloorset = NULL;\n\twallset = NULL;\n\tshellset = NULL;\n", "ctor shells")
+          s = once(s, "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n\tDropWalls();\n\tDropCells();\n}\n", "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n\tDropWalls();\n\tDropShells();\n\tDropCells();\n}\n", "destructor shells")
+          s = once(s, "\t\tDropFloor();\n\t\tDropWalls();\n\t\tRestoreGround();\n", "\t\tDropFloor();\n\t\tDropWalls();\n\t\tDropShells();\n\t\tRestoreGround();\n", "collapse shells")
+          s = once(s, "void EntityBuilding::DropFloor(){\n", """void EntityBuilding::DropShells(){
+          	if(shellset){
+          		ShellRemove(shellset);
+          		delete shellset;
+          		shellset = NULL;
+          	}
+          }
+          void EntityBuilding::RegisterShells(){	//All triangles of the collision mesh: shells and bullets hit exactly these, so a gap you can drive through is a gap a shell flies through.
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	DropShells();
+          	if(TP->type_shells.len() <= 0) return;
+          	Mesh *m = VW->GetMesh(TP->type_shells, 1.0, false);
+          	if(!m || !m->Vertex || !m->Poly){
+          		OutputDebugLog("Building: shell mesh not found, so shells hit the rough boxes of this building. Check the shells = line of its .ent file.\\n");
+          		return;
+          	}
+          	std::vector<float> t;
+          	for(int i = 0; i < m->nPoly; i++){
+          		int idx[3] = {m->Poly[i].Points[0], m->Poly[i].Points[1], m->Poly[i].Points[2]};
+          		if(idx[0] < 0 || idx[1] < 0 || idx[2] < 0 || idx[0] >= m->nVertex || idx[1] >= m->nVertex || idx[2] >= m->nVertex) continue;
+          		for(int k = 0; k < 3; k++){
+          			t.push_back(Position[0] + m->Vertex[idx[k]][0]);
+          			t.push_back(Position[1] + m->Vertex[idx[k]][1]);
+          			t.push_back(Position[2] + m->Vertex[idx[k]][2]);
+          		}
+          	}
+          	if(t.empty()) return;
+          	shellset = new ShellSet();
+          	shellset->owner = (int)GID;
+          	shellset->Build(t);
+          	ShellAdd(shellset);
+          	char lb[160]; sprintf(lb, "Building: shell collision registered, %d triangles\\n", (int)(t.size() / 9)); OutputDebugLog(lb);
+          }
+          void EntityBuilding::DropFloor(){
+          """, "shell funcs")
+          s = once(s, "\t\tRegisterWalls();\n", """\t\tRegisterWalls();
+          		RegisterShells();
+          		if(shellset && (nfoot > 0 || wallset)){	//Shells use the exact triangles, so the rough boxes are not needed (tanks use the terrain or triangle walls).
+          			for(int i = 0; i < nbox; i++){
+          				EntityBase *b = VW->GetEntity(boxes[i]);
+          				if(b) b->Remove();
+          				boxes[i] = 0;
+          			}
+          			nbox = 0;
+          		}
+          """, "spawn shells")
+          s = once(s, "\t\t\t\t\tif(VW->Map.FGetI(lP[0], -lP[2]) > lP[1] || FloorQuery(lP[0], lP[2], lP[1] + 1.0f) > lP[1]){\n", """\t\t\t\t\t{	//Buildings with a collision mesh: the shell hits the exact triangles.
+          						float nP[3] = {lP[0] + disp[0] * S, lP[1] + disp[1] * S, lP[2] + disp[2] * S}, sh[3];
+          						int so = 0;
+          						if(ShellActive() && ShellQuery(lP, nP, sh, &so)){
+          							if(VW->Net.IsClientActive() == false){
+          								EntityBase *bld = VW->GetEntity((EntityGID)so);
+          								if(bld) ((EntityBuilding*)bld)->Hit(this, sh);
+          								VW->AddEntity("explo", TP->explohitent, sh, NULL, NULL, 0, 0, 0, ADDENTITY_FORCENET);
+          								CopyVec3(sh, Position);
+          								Detonate(NULL);
+          								Remove();
+          							}else{
+          								if(TP->Transitory) Remove();
+          							}
+          							EntityProjectile::curowner = 0;
+          							return true;
+          						}
+          					}
+          					if(VW->Map.FGetI(lP[0], -lP[2]) > lP[1] || FloorQuery(lP[0], lP[2], lP[1] + 1.0f) > lP[1]){
+          """, "projectile shells")
+          save(p, s, crlf)
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = once(s, "static bool AIClear(const float *p, float heading, float dist, float limit){\n\treturn AISlope(p, heading, dist) <= limit && AIDrop(p, heading, dist) < 2.5f;\n}\n", """//Is a solid wall (a building's raised cells) in the way when driving from p along heading for dist units?
+          static bool AIWall(const float *p, float heading, float dist){
+          	float sx = sinf(heading), sz = cosf(heading);
+          	for(float sd = 1.5f; sd <= dist + 0.01f; sd += 1.5f)
+          		if(WallCellNear(p[0] + sx * sd, p[2] + sz * sd, p[1] + 0.5f, 1.2f)) return true;
+          	return false;
+          }
+          static bool AIClear(const float *p, float heading, float dist, float limit){
+          	return AISlope(p, heading, dist) <= limit && AIDrop(p, heading, dist) < 2.5f && !AIWall(p, heading, dist);
+          }
+          """, "AI walls")
           save(p, s, crlf)
           print("ok: wall cells (a wall stops the tank, it does not lift it)")
           PYEOF
