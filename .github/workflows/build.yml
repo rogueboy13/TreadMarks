@@ -4172,13 +4172,16 @@ jobs:
            """\t//Constrain rotations.
           	//Hanging on the edge of a floor with only a few wheels on it, the tank is let to tip over the edge instead of being held at its roll limit.
           	bool floorEdge = false;
-          	if(!g_floors.empty() && InGroundTotal > 0 && InGroundTotal <= 3){
+          	if(!g_floors.empty() && InGroundTotal > 0 && InGroundTotal <= 3 && tm[1][1] > 0.0f){	//Upside down, or touching only with the roof: the tank rights itself as always.
+          		int onf = 0;
           		floorEdge = true;
           		for(int w = 0; w < GroundWheelPoints; w++){
           			if(!InGround[w]) continue;
+          			onf++;
           			float fy = FloorQuery(WP[w].x, WP[w].z, WP[w].y + FLOOR_STEP);
           			if(fy < map->FGetI(WP[w].x, -WP[w].z) + 0.01f) floorEdge = false;	//Standing on the terrain, not on a floor.
           		}
+          		if(onf == 0) floorEdge = false;
           	}
           	//20hz hack.
           	{
@@ -4287,6 +4290,10 @@ jobs:
           bool WallActive();
           //WP: the 7 world space points of a vehicle after this tick's movement (0..5 wheels, 6 roof), LWP the same points at the start of the tick.
           bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin);
+          void WallDebug(const float (*WP)[3], const float (*LWP)[3], bool moved);	//Writes a few lines to the log while a vehicle is near a wall (to find out why walls do not work).
+          //Wall cells: height map cells that a building raised well above the ground. The hull is kept out of them and wheels near them see the ground without the raised walls.
+          void WallCellAdd(int x, int y, float top, int mw, int mh);
+          void WallCellRemove(int x, int y);
           '''
           IMPL = r'''//------------------------------------------------------------------
           //Walls (see Physics.h)
@@ -4393,6 +4400,118 @@ jobs:
           	}
           	return moved;
           }
+          //Wall cells (see Physics.h).
+          static std::vector<unsigned char> g_wcnt;
+          static std::vector<float> g_wtop;
+          static int g_wmw = 0, g_wmh = 0, g_wcells = 0;
+          void WallCellAdd(int x, int y, float top, int mw, int mh){
+          	if(mw <= 0 || mh <= 0 || x < 0 || y < 0 || x >= mw || y >= mh) return;
+          	if(mw != g_wmw || mh != g_wmh){
+          		g_wmw = mw; g_wmh = mh;
+          		g_wcnt.assign((size_t)mw * mh, 0);
+          		g_wtop.assign((size_t)mw * mh, 0.0f);
+          		g_wcells = 0;
+          	}
+          	size_t i = (size_t)y * mw + x;
+          	if(g_wcnt[i] < 255) g_wcnt[i]++;
+          	if(g_wcnt[i] == 1) g_wcells++;
+          	if(top > g_wtop[i]) g_wtop[i] = top;
+          }
+          void WallCellRemove(int x, int y){
+          	if(x < 0 || y < 0 || x >= g_wmw || y >= g_wmh) return;
+          	size_t i = (size_t)y * g_wmw + x;
+          	if(g_wcnt[i] == 0) return;
+          	if(--g_wcnt[i] == 0){ g_wtop[i] = 0.0f; g_wcells--; }
+          }
+          static inline bool WCellSolid(int ix, int iy, float y){	//Cell (map column, map row) with a wall whose top is above height y.
+          	if(ix < 0 || iy < 0 || ix >= g_wmw || iy >= g_wmh) return false;
+          	size_t i = (size_t)iy * g_wmw + ix;
+          	return g_wcnt[i] > 0 && y < g_wtop[i] + 0.1f;
+          }
+          //Terrain height for a wheel at (x, map row y) at height yref, with the wall cells taken out: next to a wall the ground stays flat, so a wheel
+          //is never lifted up the side of a wall. The walls themselves are kept by WallResolve.
+          static float WallFlatH(Terrain *map, float x, float y, float yref){
+          	float h = map->FGetI(x, y);
+          	if(g_wcells <= 0) return h;
+          	int ix = (int)floorf(x), iy = (int)floorf(y);
+          	bool f[4]; float v[4], low = 1e30f;
+          	int nf = 0;
+          	for(int k = 0; k < 4; k++){
+          		int cx = ix + (k & 1), cy = iy + (k >> 1);
+          		f[k] = WCellSolid(cx, cy, yref);
+          		if(f[k]) nf++;
+          	}
+          	if(nf == 0 || nf == 4) return h;
+          	for(int k = 0; k < 4; k++){
+          		v[k] = map->FGetI((float)(ix + (k & 1)), (float)(iy + (k >> 1)));
+          		if(!f[k] && v[k] < low) low = v[k];
+          	}
+          	for(int k = 0; k < 4; k++) if(f[k]) v[k] = low;
+          	float tx = x - (float)ix, ty = y - (float)iy;
+          	return std::min(h, (v[0] * (1.0f - tx) + v[1] * tx) * (1.0f - ty) + (v[2] * (1.0f - tx) + v[3] * tx) * ty);
+          }
+          static bool WCellInside(float px, float py, float y, float m){	//Is the point (map column px, map row py) within m of a wall cell square?
+          	int a0 = (int)ceilf(px - 0.5f - m), a1 = (int)floorf(px + 0.5f + m), b0 = (int)ceilf(py - 0.5f - m), b1 = (int)floorf(py + 0.5f + m);
+          	for(int b = b0; b <= b1; b++) for(int a = a0; a <= a1; a++) if(WCellSolid(a, b, y)) return true;
+          	return false;
+          }
+          //Where the point ends up when it is pushed out of the wall cells along one axis (axis 0 = map column, 1 = map row) in direction dir.
+          static float WCellEscape(float px, float py, float y, float m, int axis, int dir){
+          	float p[2] = {px, py};
+          	for(int it = 0; it < 14; it++){
+          		float c = p[axis], o = p[1 - axis];
+          		int c0 = (int)ceilf(c - 0.5f - m), c1 = (int)floorf(c + 0.5f + m), o0 = (int)ceilf(o - 0.5f - m), o1 = (int)floorf(o + 0.5f + m);
+          		bool moved = false;
+          		for(int a = c0; a <= c1; a++){
+          			for(int b = o0; b <= o1; b++){
+          				int ix = axis == 0 ? a : b, iy = axis == 0 ? b : a;
+          				if(!WCellSolid(ix, iy, y)) continue;
+          				float need = dir > 0 ? (float)a + 0.5f + m + 0.002f : (float)a - 0.5f - m - 0.002f;
+          				if((dir > 0 && need > p[axis]) || (dir < 0 && need < p[axis])){ p[axis] = need; moved = true; }
+          			}
+          		}
+          		if(!moved) break;
+          	}
+          	return p[axis];
+          }
+          //Keeps a probe point out of the wall cells: pushed sideways out of them (back the way it came if it can), also when it went through a thin wall in one step.
+          static bool CellProbe(const float *prev, float *cur, float m){
+          	if(g_wcells <= 0) return false;
+          	float px = cur[0], py = -cur[2], y = cur[1];
+          	float sx = px, sy = py, sh = y;
+          	if(!WCellInside(px, py, y, m)){
+          		float dx = cur[0] - prev[0], dz = cur[2] - prev[2];
+          		float len = sqrtf(dx * dx + dz * dz);
+          		if(len < 0.3f) return false;
+          		int n = std::min(16, (int)(len / 0.3f) + 1);
+          		bool f = false;
+          		for(int s = 1; s < n; s++){
+          			float t = (float)s / (float)n;
+          			sx = prev[0] + dx * t; sy = -(prev[2] + dz * t); sh = prev[1] + (cur[1] - prev[1]) * t;
+          			if(WCellInside(sx, sy, sh, m)){ f = true; break; }
+          		}
+          		if(!f) return false;
+          	}
+          	float bx = prev[0] - sx, by = -prev[2] - sy, bl = sqrtf(bx * bx + by * by);
+          	if(bl > 1e-4f){ bx /= bl; by /= bl; }else bx = by = 0.0f;
+          	float best = 1e30f, nx = sx, ny = sy;
+          	for(int axis = 0; axis < 2; axis++){
+          		for(int dir = -1; dir <= 1; dir += 2){
+          			float e = WCellEscape(sx, sy, sh, m, axis, dir);
+          			float d = fabsf(e - (axis == 0 ? sx : sy));
+          			float back = (axis == 0 ? bx : by) * (float)dir;
+          			float score = d - 1.5f * std::max(0.0f, back);
+          			if(d > 8.0f || score >= best) continue;
+          			best = score;
+          			nx = axis == 0 ? e : sx;
+          			ny = axis == 1 ? e : sy;
+          		}
+          	}
+          	if(best >= 1e29f) return false;
+          	cur[0] = nx;
+          	cur[2] = -ny;
+          	return true;
+          }
           void WallAdd(WallSet *w){
           	if(w) g_walls.push_back(w);
           }
@@ -4404,14 +4523,35 @@ jobs:
           		}
           	}
           }
+          void OutputDebugLog(const char *text, int dgblevel);
+          void WallDebug(const float (*WP)[3], const float (*LWP)[3], bool moved){
+          	static int near = 0, lines = 0, pushes = 0;
+          	if(moved) pushes++;
+          	float x = (WP[1][0] + WP[4][0]) * 0.5f, y = (WP[1][1] + WP[4][1]) * 0.5f, z = (WP[1][2] + WP[4][2]) * 0.5f;
+          	for(size_t s = 0; s < g_walls.size(); s++){
+          		const WallSet *w = g_walls[s];
+          		if(w->gw <= 0) continue;
+          		if(x < w->minx - 4.0f || x > w->maxx + 4.0f || z < w->minz - 4.0f || z > w->maxz + 4.0f) continue;
+          		near++;
+          		if((near % 15) != 1 || lines >= 250) continue;
+          		float lo = 1e30f, hi = -1e30f;
+          		for(size_t i = 1; i < w->tri.size(); i += 3){ if(w->tri[i] < lo) lo = w->tri[i]; if(w->tri[i] > hi) hi = w->tri[i]; }
+          		char lb[300];
+          		sprintf(lb, "WallDebug: hull bottom centre %.2f %.2f %.2f (was %.2f %.2f %.2f), wall x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, %d triangles, pushed now %d, pushes so far %d\n",
+          			x, y, z, (LWP[1][0] + LWP[4][0]) * 0.5f, (LWP[1][1] + LWP[4][1]) * 0.5f, (LWP[1][2] + LWP[4][2]) * 0.5f,
+          			w->minx, w->maxx, lo, hi, w->minz, w->maxz, (int)(w->tri.size() / 9), moved ? 1 : 0, pushes);
+          		OutputDebugLog(lb, 0);
+          		lines++;
+          	}
+          }
           bool WallActive(){
-          	return !g_walls.empty();
+          	return !g_walls.empty() || g_wcells > 0;
           }
           bool WallResolve(float (*WP)[3], const float (*LWP)[3], float margin){
           	static const float FX[8] = {-1, 0, 1, 1, 1, 0, -1, -1}, FZ[8] = {-1, -1, -1, 0, 1, 1, 1, 0};	//The hull outline: corners and mid sides.
           	static const float FH[2] = {0.2f, 0.7f};	//Heights above the hull bottom, as a fraction of the hull height.
           	bool moved = false;
-          	for(int pass = 0; pass < 3; pass++){
+          	for(int pass = 0; pass < 4; pass++){
           		bool any = false;
           		for(int k = 0; k < 8; k++){
           			for(int h = 0; h < 2; h++){
@@ -4433,12 +4573,14 @@ jobs:
           				float start[3] = {cur[0], cur[1], cur[2]};
           				bool hit = false;
           				for(size_t s = 0; s < g_walls.size(); s++) if(g_walls[s]->Probe(prev, cur, margin)) hit = true;
+          				if(CellProbe(prev, cur, margin + 0.3f)) hit = true;
           				if(!hit) continue;
           				float d[3] = {cur[0] - start[0], cur[1] - start[1], cur[2] - start[2]};
           				float dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
           				if(dl > 2.0f) for(int a = 0; a < 3; a++) d[a] *= 2.0f / dl;	//Never fling the tank, even if it starts inside a wall.
+          				d[1] = 0.0f;	//Sideways only: a wall never lifts the tank.
           				for(int i = 0; i < 7; i++)
-          					for(int a = 0; a < 3; a++) WP[i][a] += d[a] * c[i] / den;	//Move the 7 points so that the probe moves by d.
+          					for(int a = 0; a < 3; a++) WP[i][a] += d[a];	//The whole hull moves by d (the points are refitted to a rigid body, so pushing a single point would mostly be lost).
           				moved = any = true;
           			}
           		}
@@ -4461,7 +4603,9 @@ jobs:
           			ww[k][0] = WP[k].x; ww[k][1] = WP[k].y; ww[k][2] = WP[k].z;
           			lw[k][0] = LastWP[k].x; lw[k][1] = LastWP[k].y; lw[k][2] = LastWP[k].z;
           		}
-          		if(WallResolve(ww, lw, 0.15f)){
+          		bool wmoved = WallResolve(ww, lw, 0.15f);
+          		WallDebug(ww, lw, wmoved);
+          		if(wmoved){
           			for(int k = 0; k < 7; k++){ WP[k].x = ww[k][0]; WP[k].y = ww[k][1]; WP[k].z = ww[k][2]; }
           		}
           	}
@@ -4519,6 +4663,47 @@ jobs:
           s = once(s, "\t\tDropFloor();\n\t\tRestoreGround();\n", "\t\tDropFloor();\n\t\tDropWalls();\n\t\tRestoreGround();\n", "collapse")
           save(p, s, crlf)
           print("ok: EntityTank - building walls")
+
+          p = "src/game/Physics.cpp"
+          s, crlf = load(p)
+          s = once(s, "static inline float FGetF(Terrain *map, float x, float y, float yref){\n\tfloat h = map->FGetI(x, y);\n",
+           "static inline float FGetF(Terrain *map, float x, float y, float yref){\n\tfloat h = WallFlatH(map, x, y, yref);\n", "FGetF flat")
+          s = once(s, "float h00 = std::max(f00, map->FGetI(cx, -cz)), h10 = std::max(f10, map->FGetI(cx + 1.0f, -cz));",
+           "float h00 = std::max(f00, WallFlatH(map, cx, -cz, yref)), h10 = std::max(f10, WallFlatH(map, cx + 1.0f, -cz, yref));", "FGetF h00")
+          s = once(s, "float h01 = std::max(f01, map->FGetI(cx, -(cz + 1.0f))), h11 = std::max(f11, map->FGetI(cx + 1.0f, -(cz + 1.0f)));",
+           "float h01 = std::max(f01, WallFlatH(map, cx, -(cz + 1.0f), yref)), h11 = std::max(f11, WallFlatH(map, cx + 1.0f, -(cz + 1.0f), yref));", "FGetF h01")
+          save(p, s, crlf)
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "\tWallSet *wallset;\n", "\tWallSet *wallset;\n\tstd::vector<int> wcells;\t//Map cells this building made into wall cells (pairs of column, row).\n\tvoid DropCells();\n", "header cells")
+          save(p, s, crlf)
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, "\tVW->HeightRect(x0, y0, w, h, 0, &saved[nfoot][0], raw, false);\n", """\tVW->HeightRect(x0, y0, w, h, 0, &saved[nfoot][0], raw, false);
+          	{	//Cells raised by more than a unit are walls: tanks are kept out of them (see WallResolve), not lifted up their side.
+          		int mw = VW->Map.Width(), mh = VW->Map.Height();
+          		for(int yy = 0; yy < h; yy++){
+          			for(int xx = 0; xx < w; xx++){
+          				int cx = x0 + xx, cy = y0 + yy;
+          				if(cx < 0 || cy < 0 || cx >= mw || cy >= mh) continue;
+          				if(raw - (int)saved[nfoot][yy * w + xx] < 4) continue;
+          				WallCellAdd(cx, cy, (float)raw * 0.25f, mw, mh);
+          				wcells.push_back(cx);
+          				wcells.push_back(cy);
+          			}
+          		}
+          	}
+          """, "raise marks")
+          s = once(s, "void EntityBuilding::RestoreGround(){\n", """void EntityBuilding::DropCells(){
+          	for(size_t i = 0; i + 1 < wcells.size(); i += 2) WallCellRemove(wcells[i], wcells[i + 1]);
+          	wcells.clear();
+          }
+          void EntityBuilding::RestoreGround(){
+          	DropCells();
+          """, "restore marks")
+          s = once(s, "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n\tDropWalls();\n}\n", "EntityBuilding::~EntityBuilding(){\n\tDropFloor();\n\tDropWalls();\n\tDropCells();\n}\n", "destructor cells")
+          save(p, s, crlf)
+          print("ok: wall cells (a wall stops the tank, it does not lift it)")
           PYEOF
 
       - name: Install zlib (32-bit)
