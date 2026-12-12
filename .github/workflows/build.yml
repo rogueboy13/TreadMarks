@@ -5237,6 +5237,72 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Aim recruit, collapse smoke, bot wall lookahead
+        shell: bash
+        run: |
+          # Tweaks: F recruits the team mate under the crosshair (30 units), bigger and thicker smoke when a building collapses, bots look further ahead and wider for building walls.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "EntityGID RecruitFollower(EntityBase *leader, float range, int maxn);", "EntityGID RecruitFollower(EntityBase *leader, float range, int maxn, const float *aim = 0);", "recruit decl")
+          s = once(s, "\tint timetodie, timeofbirth;\n\tEntitySmoke(", "\tint timetodie, timeofbirth;\n\tfloat sizescale;\t//Per puff size multiplier (1 normally).\n\tEntitySmoke(", "smoke member")
+          s = once(s, "\tvoid Smoke(float x, float y, float z, int n = 1);", "\tvoid Smoke(float x, float y, float z, int n = 1, float sz = 1.0f, float life = 1.0f);", "bldg smoke decl")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          # Recruit: only the team mate the crosshair is on (aim point within 6 units of the tank).
+          s = once(s, "EntityGID EntityTankGod::RecruitFollower(EntityBase *leader, float range, int maxn){", "EntityGID EntityTankGod::RecruitFollower(EntityBase *leader, float range, int maxn, const float *aim){", "recruit def")
+          s = once(s, "\t\tif(d < bd){ bd = d; best = tank; }\n\t}\n\tif(n >= maxn || !best) return 0;",
+                   "\t\tif(d >= range) continue;\n\t\tif(aim){\t//Only the one the crosshair is on (its aim point lands on or beside the tank).\n\t\t\tfloat ad = sqrtf((tank->Position[0] - aim[0]) * (tank->Position[0] - aim[0]) + (tank->Position[1] - aim[1]) * (tank->Position[1] - aim[1]) + (tank->Position[2] - aim[2]) * (tank->Position[2] - aim[2]));\n\t\t\tif(ad > 6.0f) continue;\n\t\t\td = ad;\n\t\t}\n\t\tif(d < bd){ bd = d; best = tank; }\n\t}\n\tif(n >= maxn || !best) return 0;", "recruit pick")
+          s = once(s, "\tfloat bd = range;\n\tfor(Target *t = TgtHead.NextLink(); t; t = t->NextLink()){\n\t\tEntityBase *e = VW->GetEntity(t->gid);\n\t\tif(!e || t->gid == leader->GID",
+                   "\tfloat bd = 1.0e9f;\n\tfor(Target *t = TgtHead.NextLink(); t; t = t->NextLink()){\n\t\tEntityBase *e = VW->GetEntity(t->gid);\n\t\tif(!e || t->gid == leader->GID", "recruit bd")
+          # Smoke size.
+          s = once(s, "\tCanCollide = false;\n\t//\n\tif(TP->type_randomrotate) spriteobj.IntRot", "\tCanCollide = false;\n\tsizescale = 1.0f;\n\t//\n\tif(TP->type_randomrotate) spriteobj.IntRot", "smoke ctor")
+          s = once(s, "\tw = TP->type_w * (t * TP->type_grow + 1.0f);\n\th = TP->type_h * (t * TP->type_grow + 1.0f);\n//\tVW->PolyRend->AddSprite(&(*(TP->texture))[frame]",
+                   "\tw = TP->type_w * (t * TP->type_grow + 1.0f) * sizescale;\n\th = TP->type_h * (t * TP->type_grow + 1.0f) * sizescale;\n//\tVW->PolyRend->AddSprite(&(*(TP->texture))[frame]", "smoke size")
+          s = once(s, "void EntityBuilding::Smoke(float x, float y, float z, int n){", "void EntityBuilding::Smoke(float x, float y, float z, int n, float sz, float life){", "bldg smoke def")
+          s = once(s, "VW->AddEntity(\"smoke\", TP->type_smoke, p, NULL, v, 2200 + (int)(r3 * 1200.0f), NULL, 0, 0);",
+                   "EntityBase *sm = VW->AddEntity(\"smoke\", TP->type_smoke, p, NULL, v, (int)((2200 + (int)(r3 * 1200.0f)) * life), NULL, 0, 0);\n\t\tif(sm && sz != 1.0f) ((EntitySmoke*)sm)->sizescale = sz;", "bldg smoke spawn")
+          # Collapse: a big burst, and heavy smoke while it sinks.
+          s = once(s, "\t\t\tfor(int i = 0; i < 14; i++){\n\t\t\t\tfloat rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX, ry = (float)rand() / (float)RAND_MAX;",
+                   "\t\t\tfor(int i = 0; i < 30; i++){\n\t\t\t\tfloat rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX, ry = (float)rand() / (float)RAND_MAX;", "burst count")
+          s = once(s, "Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 4);", "Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 7, 2.0f, 1.5f);", "burst puffs")
+          s = once(s, "\t\tif(msincesmoke > 250){\n\t\t\tmsincesmoke = 0;", "\t\tif(msincesmoke > 130){\n\t\t\tmsincesmoke = 0;", "sink interval")
+          s = once(s, "starty + 0.5f,\n\t\t\t\tPosition[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 2);", "starty + 0.5f,\n\t\t\t\tPosition[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 5, 2.0f, 1.3f);", "sink puffs")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "if(egod->RecruitFollower(this, 10.0f, 4)) VW->AddEntity(", "if(egod->RecruitFollower(this, 30.0f, 4, CTankGame::Get().AimPointValid ? CTankGame::Get().AimPoint : (const float*)0)) VW->AddEntity(", "recruit call")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = once(s, "\t\tif(WallCellNear(p[0] + sx * sd, p[2] + sz * sd, p[1] + 0.5f, 1.2f)) return true;",
+                   "\t\tfor(int k = -1; k <= 1; k++)\t//The whole width of the tank, not just its centre line.\n\t\t\tif(WallCellNear(p[0] + sx * sd + sz * 1.8f * k, p[2] + sz * sd - sx * 1.8f * k, p[1] + 0.5f, 1.2f)) return true;", "AIWall width")
+          s = once(s, "\tif(avoidTimer > 0){\t//Keep an earlier detour for a moment, so the bot does not flip back and forth.\n\t\tif(AIClear(ThisTank->Position, avoidHeading, 12.0f, limit))",
+                   "\tif(avoidTimer > 0){\t//Keep an earlier detour for a moment, so the bot does not flip back and forth.\n\t\tif(AIClear(ThisTank->Position, avoidHeading, 18.0f, limit))", "keep detour")
+          s = once(s, "if(AIClear(ThisTank->Position, want, std::min(15.0f, dl), limit)) return;\n\t\tstatic const float off[3] = {0.35f, 0.7f, 1.05f};\t//Detours of up to 60 degrees only: further than that and the bot is just going back.\n\t\tfor(int i = 0; i < 3 && !found; i++){",
+                   "if(AIClear(ThisTank->Position, want, std::min(27.0f, dl), limit)) return;\n\t\tstatic const float off[5] = {0.35f, 0.7f, 1.05f, 1.4f, 1.75f};\t//Detours of up to 100 degrees: a building across the way needs a real turn.\n\t\tfor(int i = 0; i < 5 && !found; i++){", "scan")
+          s = once(s, "if(AIClear(ThisTank->Position, h, 12.0f, limit)){ hd = h; avoidHeading = h;", "if(AIClear(ThisTank->Position, h, 18.0f, limit)){ hd = h; avoidHeading = h;", "detour dist")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
