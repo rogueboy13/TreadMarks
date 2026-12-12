@@ -5377,7 +5377,7 @@ jobs:
         run: |
           # Dynamic shadows (test): meshes (tanks, buildings, the mesh map itself) cast sun shadows onto the other meshes near the camera.
           # config.cfg:  Shadows = 1 (0 turns them off)   ShadowSize = 2048   ShadowRange = 70 (half width in units)   ShadowStrength = 0.45 (how dark)   ShadowBias = 0.0007
-          # Needs framebuffer objects and ARB_shadow_ambient on the graphics card; without them the game just runs without shadows.
+          # Needs framebuffer objects and OpenGL 2.0 shaders on the graphics card; without them the game just runs without shadows.
           python - <<'PYEOF'
           import sys
 
@@ -5512,7 +5512,7 @@ jobs:
 
           PASS = r'''//Dynamic shadows: every frame the solid meshes near the camera are drawn from the sun into a depth texture (off screen),
           //then the solid mesh pass samples that texture on a second texture unit and darkens whatever the sun cannot see.
-          //Needs framebuffer objects and ARB_shadow_ambient; when they are missing the shadows quietly stay off.
+          //Needs framebuffer objects and OpenGL 2.0 shaders (a small fragment shader that does what the fixed pipeline did, plus the shadow lookup); when they are missing the shadows quietly stay off.
           //Included by GLPolyRender.cpp (after glew, Poly.h and CfgParse.h).
           #pragma once
           #include "GLShadowMath.h"
@@ -5522,16 +5522,77 @@ jobs:
 
           static GLuint shFbo = 0, shTex = 0;
           static int shSize = 0, shState = 0;	//shState: 0 not tried yet, 1 ready, -1 not available
-          static float shFail = -1.0f;
+          static GLuint shProg = 0;
+          static GLint shUStrength = -1, shUTexel = -1, shUFog = -1;
+          static const char *shFragSrc =
+          "#version 120\n"
+          "uniform sampler2D tex0;\n"
+          "uniform sampler2DShadow shadowMap;\n"
+          "uniform float strength;\n"
+          "uniform float texel;\n"
+          "uniform float fogOn;\n"
+          "void main(){\n"
+          "  vec4 c = texture2D(tex0, gl_TexCoord[0].st) * gl_Color;\n"
+          "  vec3 p = gl_TexCoord[1].xyz;\n"
+          "  float l = 0.0;\n"
+          "  for(int i = -1; i <= 1; i++){\n"
+          "    for(int j = -1; j <= 1; j++){\n"
+          "      l += shadow2D(shadowMap, vec3(p.xy + vec2(float(i), float(j)) * texel, p.z)).r;\n"
+          "    }\n"
+          "  }\n"
+          "  l = l / 9.0;\n"
+          "  c.rgb = c.rgb * (1.0 - strength * (1.0 - l));\n"
+          "  if(fogOn > 0.5){\n"
+          "    float f = clamp((gl_Fog.end - gl_FogFragCoord) * gl_Fog.scale, 0.0, 1.0);\n"
+          "    c.rgb = mix(gl_Fog.color.rgb, c.rgb, f);\n"
+          "  }\n"
+          "  gl_FragColor = c;\n"
+          "}\n";
+
+          static bool TMShadowShader(){
+          	GLuint sh = glCreateShader(GL_FRAGMENT_SHADER);
+          	glShaderSource(sh, 1, &shFragSrc, NULL);
+          	glCompileShader(sh);
+          	GLint ok = 0;
+          	glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+          	if(!ok){
+          		char log[1024]; log[0] = 0;
+          		glGetShaderInfoLog(sh, 1000, NULL, log);
+          		OutputDebugLog("Shadows: shader did not compile, shadows are off: "); OutputDebugLog(log); OutputDebugLog("\n");
+          		glDeleteShader(sh);
+          		return false;
+          	}
+          	shProg = glCreateProgram();
+          	glAttachShader(shProg, sh);
+          	glLinkProgram(shProg);
+          	glGetProgramiv(shProg, GL_LINK_STATUS, &ok);
+          	glDeleteShader(sh);
+          	if(!ok){
+          		char log[1024]; log[0] = 0;
+          		glGetProgramInfoLog(shProg, 1000, NULL, log);
+          		OutputDebugLog("Shadows: shader did not link, shadows are off: "); OutputDebugLog(log); OutputDebugLog("\n");
+          		glDeleteProgram(shProg); shProg = 0;
+          		return false;
+          	}
+          	glUseProgram(shProg);
+          	glUniform1i(glGetUniformLocation(shProg, "tex0"), 0);
+          	glUniform1i(glGetUniformLocation(shProg, "shadowMap"), 1);
+          	glUseProgram(0);
+          	shUStrength = glGetUniformLocation(shProg, "strength");
+          	shUTexel = glGetUniformLocation(shProg, "texel");
+          	shUFog = glGetUniformLocation(shProg, "fogOn");
+          	return true;
+          }
           static TMShadow::Setup shS;
 
           static bool TMShadowInit(int size){
           	if(shState < 0) return false;
-          	if(!(GLEW_EXT_framebuffer_object && GLEW_ARB_shadow_ambient && GLEW_ARB_multitexture)){
-          		OutputDebugLog("Shadows: this graphics card lacks framebuffer objects or ARB_shadow_ambient, shadows are off.\n");
+          	if(!(GLEW_EXT_framebuffer_object && GLEW_ARB_multitexture && GLEW_VERSION_2_0)){
+          		OutputDebugLog("Shadows: this graphics card lacks framebuffer objects or OpenGL 2.0 shaders, shadows are off.\n");
           		shState = -1;
           		return false;
           	}
+          	if(!shProg && !TMShadowShader()){ shState = -1; return false; }
           	if(shTex){ glDeleteTextures(1, &shTex); shTex = 0; }
           	if(shFbo){ glDeleteFramebuffersEXT(1, &shFbo); shFbo = 0; }
           	glGenTextures(1, &shTex);
@@ -5547,8 +5608,6 @@ jobs:
           	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
           	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
           	glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
-          	shFail = 1.0f - g_shadowStrength;
-          	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FAIL_VALUE_ARB, shFail);	//What a shadowed pixel is multiplied by.
           	glActiveTextureARB(GL_TEXTURE0_ARB);
           	glGenFramebuffersEXT(1, &shFbo);
           	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, shFbo);
@@ -5644,13 +5703,11 @@ jobs:
           	return true;
           }
 
-          //Switch the shadow lookup on (second texture unit) for the solid mesh pass, or off again.
-          static void TMShadowReceive(bool on){
+          //Switch the shadow lookup on (shader, with the shadow map on texture unit 1) for the solid mesh pass, or off again.
+          static void TMShadowReceive(bool on, bool fogOn){
           	glActiveTextureARB(GL_TEXTURE1_ARB);
           	if(on){
-          		float fv = 1.0f - g_shadowStrength;
           		glBindTexture(GL_TEXTURE_2D, shTex);
-          		if(fv != shFail){ shFail = fv; glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FAIL_VALUE_ARB, shFail); }
           		glEnable(GL_TEXTURE_2D);
           		glMatrixMode(GL_TEXTURE);
           		glLoadIdentity();
@@ -5665,12 +5722,17 @@ jobs:
           			glEnable(ge[i]);
           		}
           		glPopMatrix();
-          		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+          		glActiveTextureARB(GL_TEXTURE0_ARB);
+          		glUseProgram(shProg);
+          		glUniform1f(shUStrength, g_shadowStrength < 0.0f ? 0.0f : (g_shadowStrength > 1.0f ? 1.0f : g_shadowStrength));
+          		glUniform1f(shUTexel, 1.0f / (float)shSize);
+          		glUniform1f(shUFog, fogOn ? 1.0f : 0.0f);
           	}else{
+          		glUseProgram(0);
           		glDisable(GL_TEXTURE_2D);
           		glDisable(GL_TEXTURE_GEN_S); glDisable(GL_TEXTURE_GEN_T); glDisable(GL_TEXTURE_GEN_R); glDisable(GL_TEXTURE_GEN_Q);
+          		glActiveTextureARB(GL_TEXTURE0_ARB);
           	}
-          	glActiveTextureARB(GL_TEXTURE0_ARB);
           }
           '''
 
@@ -5696,7 +5758,32 @@ jobs:
           s, crlf = load(p)
           s = once(s, '#include "../CfgParse.h"\n', '#include "../CfgParse.h"\n#include "GLShadowPass.h"\n', "include")
           s = once(s, "bool GLPolyRender::GLDoRender(){\n\t//\n\tglMatrixMode(GL_PROJECTION);", "bool GLPolyRender::GLDoRender(){\n\tbool shadowsOn = TMShadowPass(SolidObjectP, nSolidObject, view, LightX, LightY, LightZ);\t//Sun's view of the meshes, off screen.\n\t//\n\tglMatrixMode(GL_PROJECTION);", "pass call")
-          s = once(s, "\tfor(int i = 0; i < nSolidObject; i++){\n\t\tSolidObjectP[i]->Render(this);\n\t}\n\t//\n\treturn true;", "\tif(shadowsOn) TMShadowReceive(true);\n\tfor(int i = 0; i < nSolidObject; i++){\n\t\tSolidObjectP[i]->Render(this);\n\t}\n\tif(shadowsOn) TMShadowReceive(false);\n\t//\n\treturn true;", "receive")
+          s = once(s, "\tfor(int i = 0; i < nSolidObject; i++){\n\t\tSolidObjectP[i]->Render(this);\n\t}\n\t//\n\treturn true;", "\tif(shadowsOn) TMShadowReceive(true, !DisableFog);\n\tfor(int i = 0; i < nSolidObject; i++){\n\t\tSolidObjectP[i]->Render(this);\n\t}\n\tif(shadowsOn) TMShadowReceive(false, false);\n\t//\n\treturn true;", "receive")
+          save(p, s, crlf)
+          PYEOF
+
+      - name: Shiny meshes ignore the alpha cutout
+        shell: bash
+        run: |
+          # Drill bit fix: the see-through texel cutout (for map foliage textures with real alpha) must not touch env-mapped shiny meshes, whose alpha is a reflection mask.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = once(s, "if(thismesh->Texture && (thismesh->Texture->flags & BFLAG_TRUEALPHA) && !AlphaTestOn){", "if(thismesh->Texture && (thismesh->Texture->flags & BFLAG_TRUEALPHA) && !AlphaTestOn && !(flags & MESH_ENVMAP_MASK)){", "cutout")
           save(p, s, crlf)
           PYEOF
 
