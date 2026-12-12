@@ -5817,7 +5817,11 @@ jobs:
           //The engine starts GLEW before the window exists, so the GLEW_ flags and function pointers are all empty.
           //The shadows look up what they need themselves, and check the card's extension list directly.
           #ifndef APIENTRY
+          #ifdef _WIN32
+          #define APIENTRY __stdcall
+          #else
           #define APIENTRY
+          #endif
           #endif
           typedef void (APIENTRY *tmfn_v)();
           #define TMFN(ret, name, args) static ret (APIENTRY *tm_##name) args = 0;
@@ -5888,6 +5892,33 @@ jobs:
           		shState = -1;
           		return false;
           	}''', "caps check")
+          old_loop = """		glBegin(GL_TRIANGLES);
+          		for(int p = 0; p < m->nPoly; p++){
+          			for(int k = 0; k < 3; k++){
+          				const Vector &v = m->Vertex[m->Poly[p].Points[k]];
+          				glVertex3f(v.x, v.y, v.z);
+          			}
+          		}
+          		glEnd();
+          """
+          new_loop = """		//Meshes are stored as triangle strips: a normal poly starts a strip with 3 points, a strip poly adds one more point (the other two are not valid).
+          		for(int p = 0; p < m->nPoly; p++){
+          			const Poly3D &pl = m->Poly[p];
+          			if(pl.Flags == POLY_STRIP){
+          				const Vector &v = m->Vertex[pl.Points[0]];
+          				glVertex3f(v.x, v.y, v.z);
+          			}else{
+          				if(p > 0) glEnd();
+          				glBegin(GL_TRIANGLE_STRIP);
+          				for(int k = 0; k < 3; k++){
+          					const Vector &v = m->Vertex[pl.Points[k]];
+          					glVertex3f(v.x, v.y, v.z);
+          				}
+          			}
+          		}
+          		if(m->nPoly > 0) glEnd();
+          """
+          s = once(s, old_loop, new_loop, "shadow strips")
           save(p, s, crlf)
 
           # ---- 2. drill bit fallback ----
