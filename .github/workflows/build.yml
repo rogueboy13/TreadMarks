@@ -5879,7 +5879,7 @@ jobs:
           	return true;
           }
           '''
-          s = once(s, '#include "GLShadowMath.h"\n', '#include "GLShadowMath.h"\n#include <string.h>\n#include <stdlib.h>\n' + loader, "include")
+          s = once(s, '#include "GLShadowMath.h"\n', '#include "GLShadowMath.h"\n#include <string.h>\n#include <stdlib.h>\n#ifdef _WIN32\n#ifndef NOMINMAX\n#define NOMINMAX\n#endif\n#ifndef WIN32_LEAN_AND_MEAN\n#define WIN32_LEAN_AND_MEAN\n#endif\n#include <windows.h>\n#endif\n' + loader, "include")
           s = once(s, '''	if(!(GLEW_EXT_framebuffer_object && GLEW_ARB_multitexture && GLEW_VERSION_2_0)){
           		OutputDebugLog("Shadows: this graphics card lacks framebuffer objects or OpenGL 2.0 shaders, shadows are off.\\n");
           		shState = -1;
