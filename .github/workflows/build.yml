@@ -5787,6 +5787,133 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Shadow GL loader, DrillBit fallback, recruit after new match
+        shell: bash
+        run: |
+          # Fixes from the log: shadows load their own GL functions (GLEW never started), mesh/DrillBit built in as a fallback, recruiting works again after a new match.
+          python - <<'PYEOF'
+          import sys, re
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          # ---- 1. shadows: private GL loader ----
+          p = "src/game/GL/GLShadowPass.h"
+          s, crlf = load(p)
+          names = ["glCreateShader","glShaderSource","glCompileShader","glGetShaderiv","glGetShaderInfoLog","glDeleteShader","glCreateProgram","glAttachShader","glLinkProgram","glGetProgramiv","glGetProgramInfoLog","glDeleteProgram","glUseProgram","glGetUniformLocation","glUniform1i","glUniform1f","glGenFramebuffersEXT","glDeleteFramebuffersEXT","glBindFramebufferEXT","glFramebufferTexture2DEXT","glCheckFramebufferStatusEXT","glActiveTextureARB"]
+          for n in names:
+              s, c = re.subn(r"\b" + n + r"\(", "tm_" + n + "(", s)
+              if c < 1: sys.exit("PATCH FAILED: shadow call " + n + " not found")
+          loader = r'''
+          //The engine starts GLEW before the window exists, so the GLEW_ flags and function pointers are all empty.
+          //The shadows look up what they need themselves, and check the card's extension list directly.
+          #ifndef APIENTRY
+          #define APIENTRY
+          #endif
+          typedef void (APIENTRY *tmfn_v)();
+          #define TMFN(ret, name, args) static ret (APIENTRY *tm_##name) args = 0;
+          TMFN(GLuint, glCreateShader, (GLenum))
+          TMFN(void, glShaderSource, (GLuint, GLsizei, const char **, const GLint *))
+          TMFN(void, glCompileShader, (GLuint))
+          TMFN(void, glGetShaderiv, (GLuint, GLenum, GLint *))
+          TMFN(void, glGetShaderInfoLog, (GLuint, GLsizei, GLsizei *, char *))
+          TMFN(void, glDeleteShader, (GLuint))
+          TMFN(GLuint, glCreateProgram, ())
+          TMFN(void, glAttachShader, (GLuint, GLuint))
+          TMFN(void, glLinkProgram, (GLuint))
+          TMFN(void, glGetProgramiv, (GLuint, GLenum, GLint *))
+          TMFN(void, glGetProgramInfoLog, (GLuint, GLsizei, GLsizei *, char *))
+          TMFN(void, glDeleteProgram, (GLuint))
+          TMFN(void, glUseProgram, (GLuint))
+          TMFN(GLint, glGetUniformLocation, (GLuint, const char *))
+          TMFN(void, glUniform1i, (GLint, GLint))
+          TMFN(void, glUniform1f, (GLint, GLfloat))
+          TMFN(void, glGenFramebuffersEXT, (GLsizei, GLuint *))
+          TMFN(void, glDeleteFramebuffersEXT, (GLsizei, const GLuint *))
+          TMFN(void, glBindFramebufferEXT, (GLenum, GLuint))
+          TMFN(void, glFramebufferTexture2DEXT, (GLenum, GLenum, GLenum, GLuint, GLint))
+          TMFN(GLenum, glCheckFramebufferStatusEXT, (GLenum))
+          TMFN(void, glActiveTextureARB, (GLenum))
+
+          static tmfn_v TMGetProc(const char *n){
+          #ifdef _WIN32
+          	return (tmfn_v)wglGetProcAddress(n);
+          #else
+          	(void)n; return 0;
+          #endif
+          }
+          static bool TMHasExt(const char *list, const char *e){
+          	if(!list) return false;
+          	size_t l = strlen(e);
+          	for(const char *p = list; (p = strstr(p, e)) != 0; p += l){
+          		if((p == list || p[-1] == ' ') && (p[l] == ' ' || p[l] == 0)) return true;
+          	}
+          	return false;
+          }
+          #define TMLOAD(name) { tm_##name = (decltype(tm_##name))TMGetProc(#name); if(!tm_##name) ok = false; }
+          static bool TMShadowCaps(){
+          	const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+          	const char *ver = (const char *)glGetString(GL_VERSION);
+          	int major = ver ? atoi(ver) : 0;
+          	if(major < 2){ OutputDebugLog("Shadows: OpenGL 2.0 is needed, shadows are off.\n"); return false; }
+          	if(!TMHasExt(ext, "GL_EXT_framebuffer_object") || !TMHasExt(ext, "GL_ARB_multitexture")){
+          		OutputDebugLog("Shadows: this graphics card lacks framebuffer objects, shadows are off.\n");
+          		return false;
+          	}
+          	bool ok = true;
+          	TMLOAD(glCreateShader) TMLOAD(glShaderSource) TMLOAD(glCompileShader) TMLOAD(glGetShaderiv) TMLOAD(glGetShaderInfoLog) TMLOAD(glDeleteShader)
+          	TMLOAD(glCreateProgram) TMLOAD(glAttachShader) TMLOAD(glLinkProgram) TMLOAD(glGetProgramiv) TMLOAD(glGetProgramInfoLog) TMLOAD(glDeleteProgram)
+          	TMLOAD(glUseProgram) TMLOAD(glGetUniformLocation) TMLOAD(glUniform1i) TMLOAD(glUniform1f)
+          	TMLOAD(glGenFramebuffersEXT) TMLOAD(glDeleteFramebuffersEXT) TMLOAD(glBindFramebufferEXT) TMLOAD(glFramebufferTexture2DEXT) TMLOAD(glCheckFramebufferStatusEXT)
+          	TMLOAD(glActiveTextureARB)
+          	if(!ok){ OutputDebugLog("Shadows: could not get the OpenGL functions, shadows are off.\n"); return false; }
+          	return true;
+          }
+          '''
+          s = once(s, '#include "GLShadowMath.h"\n', '#include "GLShadowMath.h"\n#include <string.h>\n#include <stdlib.h>\n' + loader, "include")
+          s = once(s, '''	if(!(GLEW_EXT_framebuffer_object && GLEW_ARB_multitexture && GLEW_VERSION_2_0)){
+          		OutputDebugLog("Shadows: this graphics card lacks framebuffer objects or OpenGL 2.0 shaders, shadows are off.\\n");
+          		shState = -1;
+          		return false;
+          	}''', '''	if(!shProg && !TMShadowCaps()){
+          		shState = -1;
+          		return false;
+          	}''', "caps check")
+          save(p, s, crlf)
+
+          # ---- 2. drill bit fallback ----
+          p = "src/game/VoxelWorld.cpp"
+          s, crlf = load(p)
+          fb = '''		if(ConfigListHead.Find("mesh", "DrillBit") == NULL){	//The bolt-on drill head is missing from this install, so build it in.
+          			static const char drillbit[] = "class = mesh\\ntype = DrillBit\\nmesh = weapons/Drill2/Drill2BitHighT.lwo\\nmesh1 = weapons/Drill2/Drill2BitLowT.lwo\\ntexture = textures/BlackShiny2b.bmp\\nscale = 1.0\\ncollide = 0\\nmass = 1\\nenvlight = 0\\nenvmode = global\\nsolidlight = 1\\ngroup = 2\\nTransitory = 1\\n";
+          			ConfigFileList *dcfg = new ConfigFileList;
+          			if(dcfg){
+          				dcfg->ReadMemBuf(drillbit, (int)sizeof(drillbit) - 1);
+          				dcfg->Quantify();
+          				ConfigListHead.AddObject(dcfg);
+          				OutputDebugLog("Entity mesh/DrillBit was not found in the entities folder, using the built in one.\\n");
+          			}
+          		}
+          '''
+          s = once(s, "		FM.PopFile();\n		return RefreshEntityClasses();\n", "		FM.PopFile();\n" + fb + "		return RefreshEntityClasses();\n", "drill fallback")
+          save(p, s, crlf)
+
+          # ---- 3. recruit timer survives a new match ----
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "		static int lastrecruit = -100000;\n", "		static int lastrecruit = -100000;\n		if(VW->Time() < lastrecruit) lastrecruit = -100000;	//A new match restarts the clock.\n", "recruit time")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
