@@ -5207,6 +5207,36 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Building smoke rises (tank smoke)
+        shell: bash
+        run: |
+          # Building smoke: use the stock tank smoke (class smoke, lumpy1) that rises like a damaged tank's, instead of the falling dirt-like crud puffs.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, '\ttype_smoke = "dark1";\t//A crud type: the dark dirt the treads kick up.', '\ttype_smoke = "lumpy1";\t//A smoke type: the same rising smoke a damaged tank gives off.', "default smoke")
+          s = once(s, 'if(cfg->FindKey("smoke")) cfg->GetStringVal(type_smoke);', 'if(cfg->FindKey("smoke")){\n\t\t\tCStr sm;\n\t\t\tcfg->GetStringVal(sm);\n\t\t\tif(strcasecmp(sm.get(), "bldgsmoke") != 0 && strcasecmp(sm.get(), "dark1") != 0) type_smoke = sm;\t//Old maps name a crud type here; those use the default smoke.\n\t\t}', "smoke key")
+          s = once(s, 'VW->CacheResources("crud", type_smoke);', 'VW->CacheResources("smoke", type_smoke);', "cache")
+          s = once(s, 'VW->ListResources("crud", type_smoke);', 'VW->ListResources("smoke", type_smoke);', "list")
+          s = once(s, 'Vec3 v = {0.0f, 4.0f + r3 * 5.0f, 0.0f};\n\t\tVW->AddEntity("crud", TP->type_smoke, p, NULL, v, 0, NULL, 0, 0);',
+                   'Vec3 v = {0.0f, 3.0f + r3 * 3.0f, 0.0f};\n\t\tVW->AddEntity("smoke", TP->type_smoke, p, NULL, v, 2200 + (int)(r3 * 1200.0f), NULL, 0, 0);', "spawn")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
