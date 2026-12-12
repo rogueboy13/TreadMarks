@@ -4977,6 +4977,155 @@ jobs:
           print("ok: wall cells (a wall stops the tank, it does not lift it)")
           PYEOF
 
+      - name: Followers (F key recruits a team mate)
+        shell: bash
+        run: |
+          # Followers: in team games the F key recruits the nearest living bot team mate within 10 units as a follower (up to 4). Followers drive after the player,
+          # keep shooting enemies, get a blue marker, and are released when the player (or they) die.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "\tint RemoveTank(EntityBase *tank);", "\tEntityGID RecruitFollower(EntityBase *leader, float range, int maxn);\t//Nearest free bot team mate within range becomes a follower of the leader. 0 if none (or maxn already).\n\tvoid ReleaseFollowers(EntityGID leader);\n\tint RemoveTank(EntityBase *tank);", "god decl")
+          s = once(s, "\tbool autodrive;\n", "\tbool autodrive;\n\tEntityGID followLeader;\t//The player tank this bot follows (0 = none).\n\tint followSlot;\n", "racetank members")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, "void EntityTankGod::KillTeam(const int TeamHash, const int Killer)\n", """#define FOLLOW_MAX_SLOTS 4
+          EntityGID EntityTankGod::RecruitFollower(EntityBase *leader, float range, int maxn){
+          	if(!leader) return 0;
+          	EntityRacetank *lt = (EntityRacetank*)leader;
+          	if(lt->teamid == 0) return 0;
+          	int n = 0, used = 0;
+          	EntityRacetank *best = NULL;
+          	float bd = range;
+          	for(Target *t = TgtHead.NextLink(); t; t = t->NextLink()){
+          		EntityBase *e = VW->GetEntity(t->gid);
+          		if(!e || t->gid == leader->GID || !CmpLower(e->TypePtr->cname, "racetank")) continue;
+          		EntityRacetank *tank = (EntityRacetank*)e;
+          		if(tank->followLeader == leader->GID){
+          			n++;
+          			if(tank->followSlot >= 0 && tank->followSlot < 8) used |= (1 << tank->followSlot);
+          			continue;
+          		}
+          		if(tank->teamid != lt->teamid || tank->playertank || !tank->autodrive || tank->followLeader != 0 || tank->health <= 0.0f || tank->ghost) continue;
+          		float d = sqrtf((tank->Position[0] - leader->Position[0]) * (tank->Position[0] - leader->Position[0]) + (tank->Position[1] - leader->Position[1]) * (tank->Position[1] - leader->Position[1]) + (tank->Position[2] - leader->Position[2]) * (tank->Position[2] - leader->Position[2]));
+          		if(d < bd){ bd = d; best = tank; }
+          	}
+          	if(n >= maxn || !best) return 0;
+          	int slot = 0;
+          	while(slot < FOLLOW_MAX_SLOTS - 1 && (used & (1 << slot))) slot++;
+          	best->followLeader = leader->GID;
+          	best->followSlot = slot;
+          	return best->GID;
+          }
+          void EntityTankGod::ReleaseFollowers(EntityGID leader){
+          	for(Target *t = TgtHead.NextLink(); t; t = t->NextLink()){
+          		EntityBase *e = VW->GetEntity(t->gid);
+          		if(!e || !CmpLower(e->TypePtr->cname, "racetank")) continue;
+          		EntityRacetank *tank = (EntityRacetank*)e;
+          		if(tank->followLeader == leader) tank->followLeader = 0;
+          	}
+          }
+          void EntityTankGod::KillTeam(const int TeamHash, const int Killer)
+          """, "god funcs")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "static int TMLocalTeam = 0;", "bool g_followRequest = false;\t//Set by the F key, handled by the player's tank.\nstatic int TMLocalTeam = 0;", "request flag")
+          s = once(s, "\tengsnd2chan = -1;\n\tplayertank = false;\n", "\tengsnd2chan = -1;\n\tplayertank = false;\n\tfollowLeader = 0;\n\tfollowSlot = 0;\n", "ctor follow")
+          s = once(s, "\t\tVW->CacheResources(\"sound\", \"thump1\");\n", "\t\tVW->CacheResources(\"sound\", \"thump1\");\n\t\tVW->CacheResources(\"sound\", \"beepquick\");\n", "cache beep")
+          s = once(s, "\t\tVW->ListResources(\"sound\", \"thump1\");\n", "\t\tVW->ListResources(\"sound\", \"thump1\");\n\t\tVW->ListResources(\"sound\", \"beepquick\");\n", "list beep")
+          s = once(s, "\tif (autodrive)\n\t\tAI->Think(VW->FrameTime());\n", """\t{	//Followers: the player's tank recruits with F and lets them all go when it dies; a follower lets go when it dies.
+          		static int lastrecruit = -100000;
+          		if(playertank && egod){
+          			if(health <= 0.0f || ghost){
+          				egod->ReleaseFollowers(GID);
+          				g_followRequest = false;
+          			}else if(g_followRequest){
+          				g_followRequest = false;
+          				if(VW->Time() - lastrecruit > 500 && !VW->Net.IsClientActive()){	//Holding the key down must not recruit a whole squad.
+          					lastrecruit = VW->Time();
+          					if(egod->RecruitFollower(this, 10.0f, 4)) VW->AddEntity("sound", "beepquick", Position, NULL, NULL, 0, 0, 0, 0);
+          				}
+          			}
+          		}else if(!playertank && followLeader && (health <= 0.0f || ghost)){
+          			followLeader = 0;
+          		}
+          	}
+          	if (autodrive)
+          		AI->Think(VW->FrameTime());
+          """, "player follower logic")
+          s = once(s, "if(mfriend) trimarkfill.Configure(msx - mw * 0.5f, msy - mh, mw, mh, -1.0f, 0.1f, 1.0f, 0.2f, 0.95f);", "if(mfriend && followLeader) trimarkfill.Configure(msx - mw * 0.5f, msy - mh, mw, mh, -1.0f, 0.2f, 0.55f, 1.0f, 0.95f);\n\t\t\t\t\telse if(mfriend) trimarkfill.Configure(msx - mw * 0.5f, msy - mh, mw, mh, -1.0f, 0.1f, 1.0f, 0.2f, 0.95f);", "blue marker")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.h"
+          s, crlf = load(p)
+          s = once(s, "\tvoid AvoidSteep();\n", "\tvoid AvoidSteep();\n\tEntityBase *FollowLeader();\n\tvoid FollowSlot(EntityBase *l);\n", "AI decl")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = once(s, "//If the way to the destination climbs more steeply than the tank can manage, aim for the nearest direction that doesn't.\n", """//The player tank this bot was told to follow, or NULL (and the bot is released) when it is gone or dead.
+          EntityBase *CTankAI::FollowLeader()
+          {
+          	if(!ThisTank->followLeader) return NULL;
+          	EntityBase *l = CTankGame::Get().GetVW()->GetEntity(ThisTank->followLeader);
+          	if(l && CmpLower(l->TypePtr->cname, "racetank")){
+          		EntityRacetank *lt = (EntityRacetank*)l;
+          		if(lt->health > 0.0f && !lt->ghost) return l;
+          	}
+          	ThisTank->followLeader = 0;
+          	return NULL;
+          }
+          //Drive to a place behind and beside the leader (each follower has its own place), and stay put once there.
+          void CTankAI::FollowSlot(EntityBase *l)
+          {
+          	static const float side[4] = {0.55f, -0.55f, 1.25f, -1.25f};
+          	static const float dist[4] = {11.0f, 11.0f, 15.0f, 15.0f};
+          	int s = std::min(3, std::max(0, ThisTank->followSlot));
+          	float a = l->Rotation[1] + PI + side[s];
+          	ThisTank->ai_moveto[0] = l->Position[0] + sinf(a) * dist[s];
+          	ThisTank->ai_moveto[1] = ThisTank->Position[1];
+          	ThisTank->ai_moveto[2] = l->Position[2] + cosf(a) * dist[s];
+          	CopyVec3(ThisTank->ai_moveto, ThisTank->ai_moveto2);
+          	ThisTank->ai_movespeed = 0;
+          	ThisTank->ai_movetoradius = 100.0f;
+          	float dx = ThisTank->ai_moveto[0] - ThisTank->Position[0], dz = ThisTank->ai_moveto[2] - ThisTank->Position[2];
+          	float ld = sqrtf((l->Position[0] - ThisTank->Position[0]) * (l->Position[0] - ThisTank->Position[0]) + (l->Position[2] - ThisTank->Position[2]) * (l->Position[2] - ThisTank->Position[2]));
+          	holdStill = (sqrtf(dx * dx + dz * dz) < 3.0f && ld < 40.0f);	//In place: stop and let the guns work.
+          	BackUpOK = false;
+          }
+
+          //If the way to the destination climbs more steeply than the tank can manage, aim for the nearest direction that doesn't.
+          """, "AI funcs")
+          s = once(s, "\t\tt = CtfTarget(egod, t, escorting);\n\t\tif(!t)\n", "\t\tt = CtfTarget(egod, t, escorting);\n\t\tEntityBase *leaderE = FollowLeader();\n\t\tif(leaderE) t = leaderE;\n\t\tif(!t)\n", "AI leader pick")
+          s = once(s, "\t\t\tif(chasingnow) ApplyStyle(t); else holdStill = false;\n\t\t\tAvoidSteep();\n", "\t\t\tif(chasingnow) ApplyStyle(t); else holdStill = false;\n\t\t\tif(leaderE && t == leaderE) FollowSlot(leaderE);\n\t\t\tAvoidSteep();\n", "AI follow slot")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, "\t\t\t\t\tcase sf::Keyboard::F1:\n", "\t\t\t\t\tcase sf::Keyboard::F:\n\t\t\t\t\t\tif(GetVW()->GetChatMode() == 0 && CurrentMenu == MP_None) g_followRequest = true;\n\t\t\t\t\t\tbreak;\n\t\t\t\t\tcase sf::Keyboard::F1:\n", "F key")
+          s = once(s, "#include \"PacketProcessors.h\"\n", "#include \"PacketProcessors.h\"\nextern bool g_followRequest;\n", "extern flag")
+          save(p, s, crlf)
+          print("ok: followers (F recruits the nearest team mate)")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
