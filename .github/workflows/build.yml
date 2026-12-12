@@ -5372,6 +5372,334 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Dynamic shadows (test)
+        shell: bash
+        run: |
+          # Dynamic shadows (test): meshes (tanks, buildings, the mesh map itself) cast sun shadows onto the other meshes near the camera.
+          # config.cfg:  Shadows = 1 (0 turns them off)   ShadowSize = 2048   ShadowRange = 70 (half width in units)   ShadowStrength = 0.45 (how dark)   ShadowBias = 0.0007
+          # Needs framebuffer objects and ARB_shadow_ambient on the graphics card; without them the game just runs without shadows.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          MATH = r'''//Shadow map math (no OpenGL calls in here, so it can be tested on its own).
+          //Matrices are OpenGL style: column-major float[16], element (row r, column c) at [c * 4 + r].
+          //Engine view matrix: a world point p goes to view space as p * R + t (rows of the Mat43 are the three axes then the translation), +Z forwards;
+          //the renderer flips Z to make the OpenGL eye space.
+          #pragma once
+          #include <math.h>
+          #include <string.h>
+
+          namespace TMShadow {
+
+          inline void M4Mul(const float *a, const float *b, float *o){	//o = a * b
+          	float t[16];
+          	for(int c = 0; c < 4; c++)
+          		for(int r = 0; r < 4; r++){
+          			float s = 0.0f;
+          			for(int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+          			t[c * 4 + r] = s;
+          		}
+          	memcpy(o, t, sizeof(t));
+          }
+
+          //world -> OpenGL eye space, exactly the matrix the mesh renderer builds from the view matrix (with its Z flip).
+          inline void EyeFromView(const float view[4][3], float *Ve){
+          	for(int i = 0; i < 4; i++){
+          		Ve[i * 4 + 0] = view[i][0];
+          		Ve[i * 4 + 1] = view[i][1];
+          		Ve[i * 4 + 2] = -view[i][2];
+          		Ve[i * 4 + 3] = (i == 3) ? 1.0f : 0.0f;
+          	}
+          }
+
+          //Inverse of a matrix whose upper 3x3 is orthogonal (rotation or reflection) with a translation column.
+          inline void InvOrtho(const float *m, float *o){
+          	for(int r = 0; r < 3; r++)
+          		for(int c = 0; c < 3; c++) o[c * 4 + r] = m[r * 4 + c];
+          	for(int r = 0; r < 3; r++){
+          		float s = 0.0f;
+          		for(int c = 0; c < 3; c++) s += m[r * 4 + c] * m[12 + c];
+          		o[12 + r] = -s;
+          	}
+          	o[3] = o[7] = o[11] = 0.0f; o[15] = 1.0f;
+          }
+
+          inline void CamPosFromView(const float view[4][3], float *p){
+          	for(int j = 0; j < 3; j++) p[j] = -(view[3][0] * view[j][0] + view[3][1] * view[j][1] + view[3][2] * view[j][2]);
+          }
+          inline void CamForwardFromView(const float view[4][3], float *f){
+          	f[0] = view[0][2]; f[1] = view[1][2]; f[2] = view[2][2];
+          }
+
+          struct Setup {
+          	float Vl[16];		//world -> light eye (light looks down -Z, the light is on the +Z side)
+          	float P[16];		//light eye -> clip (orthographic, depth 0 near the light .. 1 far, after the bias matrix)
+          	float planes[4][4];	//texgen EYE_LINEAR planes for S, T, R, Q: camera eye space -> shadow texture coordinates
+          	float centre[3];
+          	float range, depth;
+          };
+
+          //view: the camera's view matrix. L: direction towards the light (need not be unit). range: half width of the shadowed area around the camera.
+          inline void Build(const float view[4][3], const float *L, float range, float depth, int size, float bias, Setup &S){
+          	float z[3] = {L[0], L[1], L[2]};
+          	float zl = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+          	if(zl < 1e-6f){ z[0] = 0.0f; z[1] = 1.0f; z[2] = 0.0f; zl = 1.0f; }
+          	for(int i = 0; i < 3; i++) z[i] /= zl;
+          	float up[3] = {0.0f, 1.0f, 0.0f};
+          	if(fabsf(z[1]) > 0.98f){ up[0] = 0.0f; up[1] = 0.0f; up[2] = 1.0f; }
+          	float x[3] = {up[1] * z[2] - up[2] * z[1], up[2] * z[0] - up[0] * z[2], up[0] * z[1] - up[1] * z[0]};
+          	float xl = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+          	for(int i = 0; i < 3; i++) x[i] /= xl;
+          	float y[3] = {z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]};
+          	//Centre: ahead of the camera on the ground plane, snapped to whole shadow texels so shadows do not shimmer.
+          	float cp[3], cf[3];
+          	CamPosFromView(view, cp);
+          	CamForwardFromView(view, cf);
+          	float hl = sqrtf(cf[0] * cf[0] + cf[2] * cf[2]);
+          	float c[3];
+          	if(hl > 1e-4f){ c[0] = cp[0] + cf[0] / hl * range * 0.4f; c[2] = cp[2] + cf[2] / hl * range * 0.4f; }
+          	else { c[0] = cp[0]; c[2] = cp[2]; }
+          	c[1] = cp[1] - 4.0f;
+          	float cl[3] = {c[0] * x[0] + c[1] * x[1] + c[2] * x[2], c[0] * y[0] + c[1] * y[1] + c[2] * y[2], c[0] * z[0] + c[1] * z[1] + c[2] * z[2]};
+          	float texel = (2.0f * range) / (float)size;
+          	cl[0] = floorf(cl[0] / texel) * texel;
+          	cl[1] = floorf(cl[1] / texel) * texel;
+          	for(int i = 0; i < 3; i++) c[i] = x[i] * cl[0] + y[i] * cl[1] + z[i] * cl[2];
+          	memcpy(S.centre, c, sizeof(c));
+          	S.range = range; S.depth = depth;
+          	//Vl: rows are the axes, translation is -axis . centre.
+          	memset(S.Vl, 0, sizeof(S.Vl));
+          	for(int i = 0; i < 3; i++){
+          		S.Vl[i * 4 + 0] = x[i];
+          		S.Vl[i * 4 + 1] = y[i];
+          		S.Vl[i * 4 + 2] = z[i];
+          	}
+          	S.Vl[12] = -(x[0] * c[0] + x[1] * c[1] + x[2] * c[2]);
+          	S.Vl[13] = -(y[0] * c[0] + y[1] * c[1] + y[2] * c[2]);
+          	S.Vl[14] = -(z[0] * c[0] + z[1] * c[1] + z[2] * c[2]);
+          	S.Vl[15] = 1.0f;
+          	//P: x, y in -range..range -> -1..1; eye z from +depth (nearest to the light) .. -depth (furthest) -> -1..1.
+          	memset(S.P, 0, sizeof(S.P));
+          	S.P[0] = 1.0f / range; S.P[5] = 1.0f / range; S.P[10] = -1.0f / depth; S.P[15] = 1.0f;
+          	//Bias matrix to 0..1 texture space, with the depth pulled a little towards the light.
+          	float B[16];
+          	memset(B, 0, sizeof(B));
+          	B[0] = B[5] = B[10] = 0.5f; B[12] = B[13] = 0.5f; B[14] = 0.5f - bias; B[15] = 1.0f;
+          	float Ve[16], Vi[16], T[16], t2[16];
+          	EyeFromView(view, Ve);
+          	InvOrtho(Ve, Vi);
+          	M4Mul(B, S.P, t2);
+          	M4Mul(t2, S.Vl, T);
+          	M4Mul(T, Vi, T);
+          	for(int r = 0; r < 4; r++)
+          		for(int cc = 0; cc < 4; cc++) S.planes[r][cc] = T[cc * 4 + r];
+          }
+
+          }	//namespace TMShadow
+          '''
+
+          PASS = r'''//Dynamic shadows: every frame the solid meshes near the camera are drawn from the sun into a depth texture (off screen),
+          //then the solid mesh pass samples that texture on a second texture unit and darkens whatever the sun cannot see.
+          //Needs framebuffer objects and ARB_shadow_ambient; when they are missing the shadows quietly stay off.
+          //Included by GLPolyRender.cpp (after glew, Poly.h and CfgParse.h).
+          #pragma once
+          #include "GLShadowMath.h"
+
+          extern int g_shadowOn, g_shadowSize;
+          extern float g_shadowRange, g_shadowStrength, g_shadowBias;
+
+          static GLuint shFbo = 0, shTex = 0;
+          static int shSize = 0, shState = 0;	//shState: 0 not tried yet, 1 ready, -1 not available
+          static float shFail = -1.0f;
+          static TMShadow::Setup shS;
+
+          static bool TMShadowInit(int size){
+          	if(shState < 0) return false;
+          	if(!(GLEW_EXT_framebuffer_object && GLEW_ARB_shadow_ambient && GLEW_ARB_multitexture)){
+          		OutputDebugLog("Shadows: this graphics card lacks framebuffer objects or ARB_shadow_ambient, shadows are off.\n");
+          		shState = -1;
+          		return false;
+          	}
+          	if(shTex){ glDeleteTextures(1, &shTex); shTex = 0; }
+          	if(shFbo){ glDeleteFramebuffersEXT(1, &shFbo); shFbo = 0; }
+          	glGenTextures(1, &shTex);
+          	glActiveTextureARB(GL_TEXTURE1_ARB);
+          	glBindTexture(GL_TEXTURE_2D, shTex);
+          	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+          	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+          	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+          	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+          	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+          	const GLfloat border[4] = {1.0f, 1.0f, 1.0f, 1.0f};	//Outside the shadowed area is lit.
+          	glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+          	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
+          	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+          	glTexParameteri(GL_TEXTURE_2D, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+          	shFail = 1.0f - g_shadowStrength;
+          	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FAIL_VALUE_ARB, shFail);	//What a shadowed pixel is multiplied by.
+          	glActiveTextureARB(GL_TEXTURE0_ARB);
+          	glGenFramebuffersEXT(1, &shFbo);
+          	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, shFbo);
+          	glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_DEPTH_ATTACHMENT_EXT, GL_TEXTURE_2D, shTex, 0);
+          	glDrawBuffer(GL_NONE);
+          	glReadBuffer(GL_NONE);
+          	GLenum st = glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT);
+          	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+          	if(st != GL_FRAMEBUFFER_COMPLETE_EXT){
+          		OutputDebugLog("Shadows: could not make the shadow depth buffer, shadows are off.\n");
+          		shState = -1;
+          		return false;
+          	}
+          	shSize = size;
+          	shState = 1;
+          	OutputDebugLog("Shadows: on, " + String(size) + " x " + String(size) + " shadow map.\n");
+          	return true;
+          }
+
+          //Draws the casters into the shadow map. Returns true if the map is ready to be sampled.
+          static bool TMShadowPass(Object3D **objs, int n, const float (*view)[3], float lx, float ly, float lz){
+          	if(!g_shadowOn || shState < 0) return false;
+          	int size = g_shadowSize < 512 ? 512 : (g_shadowSize > 4096 ? 4096 : g_shadowSize);
+          	if(shState == 0 || size != shSize){
+          		if(!TMShadowInit(size)) return false;
+          	}
+          	float range = g_shadowRange < 10.0f ? 10.0f : (g_shadowRange > 400.0f ? 400.0f : g_shadowRange);
+          	float L[3] = {lx, ly, lz};
+          	TMShadow::Build(view, L, range, 200.0f, shSize, g_shadowBias, shS);
+          	GLint vp[4];
+          	glGetIntegerv(GL_VIEWPORT, vp);
+          	GLboolean cull = glIsEnabled(GL_CULL_FACE), fog = glIsEnabled(GL_FOG), blend = glIsEnabled(GL_BLEND), alpha = glIsEnabled(GL_ALPHA_TEST);
+          	GLboolean tex = glIsEnabled(GL_TEXTURE_2D), scis = glIsEnabled(GL_SCISSOR_TEST), lit = glIsEnabled(GL_LIGHTING);
+          	GLboolean cmask[4], dmask;
+          	glGetBooleanv(GL_COLOR_WRITEMASK, cmask);
+          	glGetBooleanv(GL_DEPTH_WRITEMASK, &dmask);
+          	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, shFbo);
+          	glViewport(0, 0, shSize, shSize);
+          	glDisable(GL_SCISSOR_TEST);
+          	glDepthMask(GL_TRUE);
+          	glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+          	glClear(GL_DEPTH_BUFFER_BIT);
+          	glDisable(GL_FOG); glDisable(GL_BLEND); glDisable(GL_ALPHA_TEST); glDisable(GL_TEXTURE_2D); glDisable(GL_CULL_FACE); glDisable(GL_LIGHTING);
+          	glEnable(GL_DEPTH_TEST);
+          	glEnable(GL_POLYGON_OFFSET_FILL);
+          	glPolygonOffset(2.5f, 4.0f);
+          	glMatrixMode(GL_PROJECTION);
+          	glPushMatrix();
+          	glLoadMatrixf(shS.P);
+          	glMatrixMode(GL_MODELVIEW);
+          	glPushMatrix();
+          	for(int i = 0; i < n; i++){
+          		MeshObject *mo = dynamic_cast<MeshObject*>(objs[i]);
+          		if(!mo || !mo->M || mo->Transparent()) continue;
+          		float lxp = shS.Vl[0] * mo->Pos[0] + shS.Vl[4] * mo->Pos[1] + shS.Vl[8] * mo->Pos[2] + shS.Vl[12];
+          		float lyp = shS.Vl[1] * mo->Pos[0] + shS.Vl[5] * mo->Pos[1] + shS.Vl[9] * mo->Pos[2] + shS.Vl[13];
+          		float rad = mo->BndRad;
+          		if(fabsf(lxp) > range + rad || fabsf(lyp) > range + rad) continue;	//Cannot reach the shadowed area.
+          		Mesh *m = mo->M;
+          		if(m->NextLOD && m->LodLevel < 1) m = m->NextLOD;	//A cheaper level of detail is plenty for shadows.
+          		float mw[16], mv[16];
+          		for(int c = 0; c < 3; c++){
+          			mw[c * 4 + 0] = mo->Orient[c][0]; mw[c * 4 + 1] = mo->Orient[c][1]; mw[c * 4 + 2] = mo->Orient[c][2]; mw[c * 4 + 3] = 0.0f;
+          		}
+          		mw[12] = mo->Pos[0]; mw[13] = mo->Pos[1]; mw[14] = mo->Pos[2]; mw[15] = 1.0f;
+          		TMShadow::M4Mul(shS.Vl, mw, mv);
+          		glLoadMatrixf(mv);
+          		glBegin(GL_TRIANGLES);
+          		for(int p = 0; p < m->nPoly; p++){
+          			for(int k = 0; k < 3; k++){
+          				const Vector &v = m->Vertex[m->Poly[p].Points[k]];
+          				glVertex3f(v.x, v.y, v.z);
+          			}
+          		}
+          		glEnd();
+          	}
+          	glPopMatrix();
+          	glMatrixMode(GL_PROJECTION);
+          	glPopMatrix();
+          	glMatrixMode(GL_MODELVIEW);
+          	glDisable(GL_POLYGON_OFFSET_FILL);
+          	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+          	glViewport(vp[0], vp[1], vp[2], vp[3]);
+          	glColorMask(cmask[0], cmask[1], cmask[2], cmask[3]);
+          	glDepthMask(dmask);
+          	if(cull) glEnable(GL_CULL_FACE);
+          	if(fog) glEnable(GL_FOG);
+          	if(blend) glEnable(GL_BLEND);
+          	if(alpha) glEnable(GL_ALPHA_TEST);
+          	if(tex) glEnable(GL_TEXTURE_2D);
+          	if(scis) glEnable(GL_SCISSOR_TEST);
+          	if(lit) glEnable(GL_LIGHTING);
+          	return true;
+          }
+
+          //Switch the shadow lookup on (second texture unit) for the solid mesh pass, or off again.
+          static void TMShadowReceive(bool on){
+          	glActiveTextureARB(GL_TEXTURE1_ARB);
+          	if(on){
+          		float fv = 1.0f - g_shadowStrength;
+          		glBindTexture(GL_TEXTURE_2D, shTex);
+          		if(fv != shFail){ shFail = fv; glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FAIL_VALUE_ARB, shFail); }
+          		glEnable(GL_TEXTURE_2D);
+          		glMatrixMode(GL_TEXTURE);
+          		glLoadIdentity();
+          		glMatrixMode(GL_MODELVIEW);
+          		glPushMatrix();
+          		glLoadIdentity();	//The planes are given in camera eye space, so no extra transform.
+          		static const GLenum co[4] = {GL_S, GL_T, GL_R, GL_Q};
+          		static const GLenum ge[4] = {GL_TEXTURE_GEN_S, GL_TEXTURE_GEN_T, GL_TEXTURE_GEN_R, GL_TEXTURE_GEN_Q};
+          		for(int i = 0; i < 4; i++){
+          			glTexGeni(co[i], GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR);
+          			glTexGenfv(co[i], GL_EYE_PLANE, shS.planes[i]);
+          			glEnable(ge[i]);
+          		}
+          		glPopMatrix();
+          		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+          	}else{
+          		glDisable(GL_TEXTURE_2D);
+          		glDisable(GL_TEXTURE_GEN_S); glDisable(GL_TEXTURE_GEN_T); glDisable(GL_TEXTURE_GEN_R); glDisable(GL_TEXTURE_GEN_Q);
+          	}
+          	glActiveTextureARB(GL_TEXTURE0_ARB);
+          }
+          '''
+
+          open("src/game/GL/GLShadowMath.h", "wb").write(MATH.replace("\n", "\r\n").encode("latin1"))
+          open("src/game/GL/GLShadowPass.h", "wb").write(PASS.replace("\n", "\r\n").encode("latin1"))
+
+          p = "src/game/Terrain.h"
+          s, crlf = load(p)
+          s = once(s, "extern int g_hmul;", "extern int g_hmul;\nextern int g_shadowOn, g_shadowSize;\t//Dynamic shadows (GL/GLShadowPass.h), set from config.cfg.\nextern float g_shadowRange, g_shadowStrength, g_shadowBias;", "Terrain.h shadow externs")
+          save(p, s, crlf)
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "int g_hmul = 1;\n", "int g_hmul = 1;\nint g_shadowOn = 1, g_shadowSize = 2048;\nfloat g_shadowRange = 70.0f, g_shadowStrength = 0.45f, g_shadowBias = 0.0007f;\n", "Terrain.cpp shadow globals")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, '\t\tif(cfg.FindKey("ShowMPH")) cfg.GetIntVal(&GameSettings.ShowMPH);\n', '\t\tif(cfg.FindKey("ShowMPH")) cfg.GetIntVal(&GameSettings.ShowMPH);\n\t\tif(cfg.FindKey("Shadows")) cfg.GetIntVal(&g_shadowOn);\n\t\tif(cfg.FindKey("ShadowSize")) cfg.GetIntVal(&g_shadowSize);\n\t\tif(cfg.FindKey("ShadowRange")) cfg.GetFloatVal(&g_shadowRange);\n\t\tif(cfg.FindKey("ShadowStrength")) cfg.GetFloatVal(&g_shadowStrength);\n\t\tif(cfg.FindKey("ShadowBias")) cfg.GetFloatVal(&g_shadowBias);\n', "TankGame cfg")
+          save(p, s, crlf)
+
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "../CfgParse.h"\n', '#include "../CfgParse.h"\n#include "GLShadowPass.h"\n', "include")
+          s = once(s, "bool GLPolyRender::GLDoRender(){\n\t//\n\tglMatrixMode(GL_PROJECTION);", "bool GLPolyRender::GLDoRender(){\n\tbool shadowsOn = TMShadowPass(SolidObjectP, nSolidObject, view, LightX, LightY, LightZ);\t//Sun's view of the meshes, off screen.\n\t//\n\tglMatrixMode(GL_PROJECTION);", "pass call")
+          s = once(s, "\tfor(int i = 0; i < nSolidObject; i++){\n\t\tSolidObjectP[i]->Render(this);\n\t}\n\t//\n\treturn true;", "\tif(shadowsOn) TMShadowReceive(true);\n\tfor(int i = 0; i < nSolidObject; i++){\n\t\tSolidObjectP[i]->Render(this);\n\t}\n\tif(shadowsOn) TMShadowReceive(false);\n\t//\n\treturn true;", "receive")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
