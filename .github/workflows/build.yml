@@ -5303,6 +5303,75 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Recruit aim ignores height and follower HUD
+        shell: bash
+        run: |
+          # Recruit: aim ignores height and reaches 90 units; HUD (bottom right) shows one blue marker per follower.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "\tvoid ReleaseFollowers(EntityGID leader);", "\tvoid ReleaseFollowers(EntityGID leader);\n\tint CountFollowers(EntityGID leader);\t//Living followers of the leader (for the HUD).", "count decl")
+          s = once(s, "\tChamfered2DBoxObject trimarkedge, trimarkfill;", "\tChamfered2DBoxObject hudfollow[8];\t//HUD: a pair (edge, fill) per follower.\n\tChamfered2DBoxObject trimarkedge, trimarkfill;", "hud members")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          old = s[s.index("\t\tif(aim){\t//Only the one the crosshair is on"):s.index("\t\tif(d < bd){ bd = d; best = tank; }")]
+          new = """\t\tif(aim){\t//Only the one the crosshair is on. Height is ignored: the aim point lands on or beside the tank, or the line to it passes the tank.
+          \t\t\tfloat ax = aim[0] - leader->Position[0], az = aim[2] - leader->Position[2];
+          \t\t\tfloat tx = tank->Position[0] - leader->Position[0], tz = tank->Position[2] - leader->Position[2];
+          \t\t\tfloat hd = sqrtf((tank->Position[0] - aim[0]) * (tank->Position[0] - aim[0]) + (tank->Position[2] - aim[2]) * (tank->Position[2] - aim[2]));
+          \t\t\tfloat al = sqrtf(ax * ax + az * az), score = hd;
+          \t\t\tbool ok = (hd <= 8.0f);
+          \t\t\tif(al > 0.5f){
+          \t\t\t\tax /= al; az /= al;
+          \t\t\t\tfloat along = tx * ax + tz * az, perp = fabsf(tx * az - tz * ax);
+          \t\t\t\tif(along > 0.0f && perp <= 4.5f){ ok = true; if(perp < score) score = perp; }
+          \t\t\t}
+          \t\t\tif(!ok) continue;
+          \t\t\td = score;
+          \t\t}
+          """
+          s = s.replace(old, new)
+          s = once(s, "#define FOLLOW_MAX_SLOTS 4\n", "#define FOLLOW_MAX_SLOTS 4\nint EntityTankGod::CountFollowers(EntityGID leader){\n\tint n = 0;\n\tfor(Target *t = TgtHead.NextLink(); t; t = t->NextLink()){\n\t\tEntityBase *e = VW->GetEntity(t->gid);\n\t\tif(!e || !CmpLower(e->TypePtr->cname, \"racetank\")) continue;\n\t\tEntityRacetank *k = (EntityRacetank*)e;\n\t\tif(k->followLeader == leader && k->health > 0.0f && !k->ghost) n++;\n\t}\n\treturn n;\n}\n", "count def")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "RecruitFollower(this, 30.0f, 4,", "RecruitFollower(this, 90.0f, 4,", "range")
+          s = once(s, "\tif(playertank){\n\t\tTMLocalTeam = teamid;\n\t}else if(health > 0.0f && !ghost){",
+          """\tif(playertank){
+          \t\tTMLocalTeam = teamid;
+          \t\tif(egod && health > 0.0f && !ghost && teamid != 0){	//One blue marker per follower, bottom right.
+          \t\t\tint nfol = std::min(4, egod->CountFollowers(GID));
+          \t\t\tfor(int nf = 0; nf < nfol; nf++){
+          \t\t\t\tfloat hw = 0.022f, hh = hw * (MAX(1.0f, VW->PolyRend->Cam.viewwidth) / MAX(1.0f, VW->PolyRend->Cam.viewheight));
+          \t\t\t\tfloat hx = 0.975f - (nf + 1) * hw * 1.5f, hy = 0.93f - hh;
+          \t\t\t\thudfollow[nf * 2].Z = 5.0f; hudfollow[nf * 2 + 1].Z = 4.0f;
+          \t\t\t\thudfollow[nf * 2].Configure(hx - hw * 0.2f, hy - hh * 0.2f, hw * 1.4f, hh * 1.4f, -1.0f, 0.0f, 0.0f, 0.0f, 0.75f);
+          \t\t\t\thudfollow[nf * 2 + 1].Configure(hx, hy, hw, hh, -1.0f, 0.2f, 0.55f, 1.0f, 0.95f);
+          \t\t\t\tVW->PolyRend->AddOrthoObject(&hudfollow[nf * 2]);
+          \t\t\t\tVW->PolyRend->AddOrthoObject(&hudfollow[nf * 2 + 1]);
+          \t\t\t}
+          \t\t}
+          \t}else if(health > 0.0f && !ghost){""", "hud")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
