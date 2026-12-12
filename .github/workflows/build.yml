@@ -5126,6 +5126,87 @@ jobs:
           print("ok: followers (F recruits the nearest team mate)")
           PYEOF
 
+      - name: Taller height map (HeightStep 0.5)
+        shell: bash
+        run: |
+          # Taller height map: the map config key  HeightStep = 0.5  makes each height-map unit 0.5 world units instead of 0.25, so the highest point
+          # is 127.5 instead of 63.75 (coarser slopes). Maps without the key behave exactly as before.
+          python - <<'PYEOF'
+          import sys, re
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          def rx(s, pat, new, n, what):
+              r, c = re.subn(pat, new, s)
+              if c != n: sys.exit("PATCH FAILED: %s matched %d time(s), expected %d" % (what, c, n))
+              return r
+
+          # Globals (default = the old quarter-unit step).
+          p = "src/game/Terrain.h"
+          s, crlf = load(p)
+          s = once(s, '#include "Quantizer.h"\n', '#include "Quantizer.h"\nextern float g_hstep;\t//World units per height-map unit (0.25 normally, 0.5 for tall maps).\nextern int g_hshift;\t//2 for 0.25, 1 for 0.5.\nextern int g_hmul;\t//1 for 0.25, 2 for 0.5 (slope scale).\n', "Terrain.h externs")
+          save(p, s, crlf)
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "#define SLOPETAB_SIZE 32\n", "float g_hstep = 0.25f;\nint g_hshift = 2;\nint g_hmul = 1;\n#define SLOPETAB_SIZE 32\n", "Terrain.cpp globals")
+          s = once(s, ">>(8 + 2);", ">>(8 + g_hshift);", "GetI shift")
+          s = once(s, "s1 = GetHwrap(x + SLOPETAB_GRAB, y) - GetHwrap(x - SLOPETAB_GRAB, y) + SLOPETAB_HALF;", "s1 = (GetHwrap(x + SLOPETAB_GRAB, y) - GetHwrap(x - SLOPETAB_GRAB, y)) * g_hmul + SLOPETAB_HALF;", "slope s1")
+          s = once(s, "s2 = GetHwrap(x, y + SLOPETAB_GRAB) - GetHwrap(x, y - SLOPETAB_GRAB) + SLOPETAB_HALF;", "s2 = (GetHwrap(x, y + SLOPETAB_GRAB) - GetHwrap(x, y - SLOPETAB_GRAB)) * g_hmul + SLOPETAB_HALF;", "slope s2")
+          save(p, s, crlf)
+
+          p = "src/game/Render.h"
+          s, crlf = load(p)
+          s = once(s, "#define WATERHEIGHTRAW 8\n", "#define WATERHEIGHTRAW ((int)(WATERHEIGHT / g_hstep + 0.5f))\n", "water raw")
+          save(p, s, crlf)
+
+          p = "src/game/GL/GLTerrain.h"
+          s, crlf = load(p)
+          s = once(s, "\t\tt = abs(((curmap->GetHwrap(x1, y1) + curmap->GetHwrap(x2, y2)) >>1) - tt);\n\t\tif(tt <= WATERHEIGHTRAW){",
+                   "\t\tt = abs(((curmap->GetHwrap(x1, y1) + curmap->GetHwrap(x2, y2)) >>1) - tt) * g_hmul;\n\t\tif(tt <= WATERHEIGHTRAW){", "lod variance")
+          save(p, s, crlf)
+
+          for f in ("GLTerrainRender.cpp", "GLTerrainRender2.cpp", "GLTerrainRender3.cpp"):
+              p = "src/game/GL/" + f
+              s, crlf = load(p)
+              out = []
+              n1 = n2 = 0
+              for line in s.split("\n"):
+                  if "GetHwrap" in line and not line.lstrip().startswith("//"):
+                      if "* 0.25f" in line:
+                          line = line.replace("* 0.25f", "* g_hstep"); n1 += 1
+                      if "* 0.5f * t;" in line:
+                          line = line.replace("* 0.5f * t;", "* (2.0f * g_hstep) * t;"); n2 += 1
+                  out.append(line)
+              if n1 != 13 or n2 != 2: sys.exit("PATCH FAILED: %s heights %d (want 13), morph %d (want 2)" % (f, n1, n2))
+              save(p, "\n".join(out), crlf)
+
+          # Map config: read after the map loads (before MapLod).
+          p = "src/game/VoxelWorld.cpp"
+          s, crlf = load(p)
+          s = once(s, "\t\t\tMapCfgString = \"\";\n\t\t\tMapCfg.Free();\n", "\t\t\tMapCfgString = \"\";\n\t\t\tMapCfg.Free();\n\t\t\tg_hstep = 0.25f; g_hshift = 2; g_hmul = 1;\n", "reset step")
+          s = once(s, "\t\t\t\t\tMapCfg.ReadMemBuf(buf, len);\n", "\t\t\t\t\tMapCfg.ReadMemBuf(buf, len);\n\t\t\t\t\tif(MapCfg.FindKey(\"HeightStep\")){\n\t\t\t\t\t\tfloat hs = 0.25f;\n\t\t\t\t\t\tMapCfg.GetFloatVal(&hs);\n\t\t\t\t\t\tif(hs > 0.37f && hs < 0.75f){ g_hstep = 0.5f; g_hshift = 1; g_hmul = 2; }\n\t\t\t\t\t}\n", "read HeightStep")
+          s = once(s, "- (int)(t * d * 16.0f) ) >>2);", "- (int)(t * d * (4.0f / g_hstep)) ) >>2);", "crater depth")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, "if(raw - (int)saved[nfoot][yy * w + xx] < 4) continue;", "if(raw - (int)saved[nfoot][yy * w + xx] < (int)(1.0f / g_hstep + 0.5f)) continue;", "wall cell threshold")
+          s = once(s, "WallCellAdd(cx, cy, (float)raw * 0.25f, mw, mh);", "WallCellAdd(cx, cy, (float)raw * g_hstep, mw, mh);", "wall cell height")
+          s = once(s, "(int)((Position[1] + f[4]) * 4.0f + 0.5f));", "(int)((Position[1] + f[4]) / g_hstep + 0.5f));", "floor raise")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
