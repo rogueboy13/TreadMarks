@@ -5996,10 +5996,14 @@ jobs:
           #ifndef ENTITYPROP_H
           #define ENTITYPROP_H
 
+          #include <vector>
           #define PROP_MAXPTS 32
           class EntityPropType : public EntityMeshType {
           public:
-          	int type_shape;	//0 box, 1 cylinder standing up, 2 cone point up.
+          	int type_shape;	//0 box, 1 cylinder standing up, 2 cone point up, 3 hull (the mesh's own outline).
+          	int nhull;
+          	float hull[PROP_MAXPTS][3];	//Hull points, in mesh space.
+          	float hullcom[3];	//Hull centre of mass, mesh space.
           	int type_frozen;	//Starts without physics (a lamp post stands) until something disturbs it. Default on.
           	float type_bounce, type_friction, type_lindamp, type_angdamp, type_shellpush, type_maxknock, type_tankpush;
           	bool offsetdone;
@@ -6007,6 +6011,8 @@ jobs:
           public:
           	EntityPropType(ConfigFile *cfg, const char *c, const char *t) : EntityMeshType(cfg, c, t){
           		type_shape = 0;
+          		nhull = 0;
+          		hullcom[0] = hullcom[1] = hullcom[2] = 0.0f;
           		type_frozen = 1;
           		type_bounce = 0.35f;
           		type_friction = 0.6f;
@@ -6024,6 +6030,7 @@ jobs:
           			if(cfg->FindKey("shape") && cfg->GetStringVal(shape)){
           				if(CmpLower(shape, "cylinder")) type_shape = 1;
           				else if(CmpLower(shape, "cone")) type_shape = 2;
+          				else if(CmpLower(shape, "hull")) type_shape = 3;
           			}
           			if(cfg->FindKey("frozen")) cfg->GetIntVal(&type_frozen);
           			if(cfg->FindKey("bounce")) cfg->GetFloatVal(&type_bounce);
@@ -6042,9 +6049,41 @@ jobs:
           			offsetdone = true;
           			float hy = (mesh->BndMax[1] - mesh->BndMin[1]) * 0.5f;
           			comy = (type_shape == 2) ? -0.5f * hy : 0.0f;
+          			if(type_shape == 3 && mesh->nVertex >= 4 && mesh->Vertex){	//Spread out points on the mesh surface: always the vertex farthest from those already picked.
+          				int n = mesh->nVertex;
+          				float cen[3] = {0, 0, 0};
+          				for(int v = 0; v < n; v++) for(int i = 0; i < 3; i++) cen[i] += mesh->Vertex[v][i] / (float)n;
+          				std::vector<float> mind(n, 1e30f);
+          				std::vector<int> pick;
+          				int best = 0;
+          				float bd = -1.0f;
+          				for(int v = 0; v < n; v++){
+          					float d = 0.0f;
+          					for(int i = 0; i < 3; i++) d += (mesh->Vertex[v][i] - cen[i]) * (mesh->Vertex[v][i] - cen[i]);
+          					if(d > bd){ bd = d; best = v; }
+          				}
+          				while(true){
+          					pick.push_back(best);
+          					for(int v = 0; v < n; v++){
+          						float d = 0.0f;
+          						for(int i = 0; i < 3; i++) d += (mesh->Vertex[v][i] - mesh->Vertex[best][i]) * (mesh->Vertex[v][i] - mesh->Vertex[best][i]);
+          						if(d < mind[v]) mind[v] = d;
+          					}
+          					if((int)pick.size() >= PROP_MAXPTS) break;
+          					bd = 1e-8f;
+          					int nb = -1;
+          					for(int v = 0; v < n; v++) if(mind[v] > bd){ bd = mind[v]; nb = v; }
+          					if(nb < 0) break;
+          					best = nb;
+          				}
+          				nhull = (int)pick.size();
+          				for(int i = 0; i < 3; i++) hullcom[i] = 0.0f;
+          				for(int k = 0; k < nhull; k++) for(int i = 0; i < 3; i++){ hull[k][i] = mesh->Vertex[pick[k]][i]; hullcom[i] += hull[k][i] / (float)nhull; }
+          			}
           			for(int i = 0; i < 3; i++){
           				float cen = (mesh->BndMin[i] + mesh->BndMax[i]) * 0.5f;
           				if(i == 1) cen += comy;
+          				if(type_shape == 3 && nhull >= 4) cen = hullcom[i];
           				type_meshoffset[i] -= cen;
           			}
           		}
@@ -6077,7 +6116,19 @@ jobs:
           		}
           		float cr = std::max(h[0], h[2]);
           		npts = 0;
-          		if(TP->type_shape == 0){
+          		if(TP->type_shape == 3 && TP->nhull >= 4 && TP->mesh){	//Hull: the mesh's own outline.
+          			float ix = 0.0f, iy = 0.0f, iz = 0.0f;
+          			for(int k = 0; k < TP->nhull; k++){
+          				for(int i = 0; i < 3; i++) pts[k][i] = TP->hull[k][i] - TP->hullcom[i];
+          				ix += pts[k][1] * pts[k][1] + pts[k][2] * pts[k][2];
+          				iy += pts[k][0] * pts[k][0] + pts[k][2] * pts[k][2];
+          				iz += pts[k][0] * pts[k][0] + pts[k][1] * pts[k][1];
+          			}
+          			npts = TP->nhull;
+          			invIb[0] = 1.0f / std::max(0.001f, ix / (float)npts);
+          			invIb[1] = 1.0f / std::max(0.001f, iy / (float)npts);
+          			invIb[2] = 1.0f / std::max(0.001f, iz / (float)npts);
+          		}else if(TP->type_shape == 0 || TP->type_shape == 3){
           			for(int k = 0; k < 8; k++){
           				pts[npts][0] = (k & 1) ? h[0] : -h[0];
           				pts[npts][1] = ((k & 2) ? h[1] : -h[1]) - comy;
@@ -6109,10 +6160,16 @@ jobs:
           			invIb[1] = 1.0f / std::max(0.001f, axis);
           		}
           		//Collision box for tanks and shells, relative to the centre of mass.
+          		if(TP->type_shape == 3 && TP->nhull >= 4 && TP->mesh){
+          			for(int i = 0; i < 3; i++){ BoundMin[i] = TP->mesh->BndMin[i] - TP->hullcom[i]; BoundMax[i] = TP->mesh->BndMax[i] - TP->hullcom[i]; }
+          			float m0 = std::max(fabsf(BoundMin[0]), fabsf(BoundMax[0])), m1 = std::max(fabsf(BoundMin[1]), fabsf(BoundMax[1])), m2 = std::max(fabsf(BoundMin[2]), fabsf(BoundMax[2]));
+          			BoundRad = sqrtf(m0 * m0 + m1 * m1 + m2 * m2);
+          		}else{
           		BoundMin[0] = -h[0];  BoundMin[1] = -h[1] - comy;  BoundMin[2] = -h[2];
           		BoundMax[0] = h[0];   BoundMax[1] = h[1] - comy;   BoundMax[2] = h[2];
           		float my = std::max(fabsf(BoundMin[1]), fabsf(BoundMax[1]));
           		BoundRad = sqrtf(h[0] * h[0] + my * my + h[2] * h[2]);
+          		}
           		rad = BoundRad;
           		Mass = std::max(1.0f, Mass);
           	}
