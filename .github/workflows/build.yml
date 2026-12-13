@@ -5972,6 +5972,349 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Physics props (barrels, crates, cones)
+        shell: bash
+        run: |
+          # Physics props: class prop (barrels, crates, cones) - rigid bodies that tumble, get pushed by tanks, knocked by shells, float, and cannot be destroyed.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          PROP = r'''//PROP superclass, derived from MESH: barrels, crates, cones. A rigid body that tumbles, is pushed by tanks, knocked by shells and splash,
+          //floats in water, and cannot be destroyed. Always simulated. Included once, by EntityTank.cpp.
+          #ifndef ENTITYPROP_H
+          #define ENTITYPROP_H
+
+          #define PROP_MAXPTS 32
+          class EntityPropType : public EntityMeshType {
+          public:
+          	int type_shape;	//0 box, 1 cylinder standing up, 2 cone point up.
+          	float type_bounce, type_friction, type_lindamp, type_angdamp, type_shellpush, type_maxknock, type_tankpush;
+          	bool offsetdone;
+          	float comy;	//Centre of mass, relative to the middle of the mesh box.
+          public:
+          	EntityPropType(ConfigFile *cfg, const char *c, const char *t) : EntityMeshType(cfg, c, t){
+          		type_shape = 0;
+          		type_bounce = 0.35f;
+          		type_friction = 0.6f;
+          		type_lindamp = 0.4f;
+          		type_angdamp = 2.5f;
+          		type_shellpush = 0.4f;
+          		type_maxknock = 9.0f;
+          		type_tankpush = 1.0f;
+          		offsetdone = false;
+          		comy = 0.0f;
+          		type_group = GROUP_PROP;
+          		type_collide = true;
+          		if(cfg){
+          			CStr shape;
+          			if(cfg->FindKey("shape") && cfg->GetStringVal(shape)){
+          				if(CmpLower(shape, "cylinder")) type_shape = 1;
+          				else if(CmpLower(shape, "cone")) type_shape = 2;
+          			}
+          			if(cfg->FindKey("bounce")) cfg->GetFloatVal(&type_bounce);
+          			if(cfg->FindKey("friction")) cfg->GetFloatVal(&type_friction);
+          			if(cfg->FindKey("lindamp")) cfg->GetFloatVal(&type_lindamp);
+          			if(cfg->FindKey("angdamp")) cfg->GetFloatVal(&type_angdamp);
+          			if(cfg->FindKey("shellpush")) cfg->GetFloatVal(&type_shellpush);
+          			if(cfg->FindKey("maxknock")) cfg->GetFloatVal(&type_maxknock);
+          			if(cfg->FindKey("tankpush")) cfg->GetFloatVal(&type_tankpush);
+          		}
+          	}
+          	EntityBase *CreateEntity(Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0);
+          	bool CacheResources(){
+          		bool r = EntityMeshType::CacheResources();
+          		if(mesh && !offsetdone){	//The body's origin is its centre of mass: shift the drawn mesh so it still looks right.
+          			offsetdone = true;
+          			float hy = (mesh->BndMax[1] - mesh->BndMin[1]) * 0.5f;
+          			comy = (type_shape == 2) ? -0.5f * hy : 0.0f;
+          			for(int i = 0; i < 3; i++){
+          				float cen = (mesh->BndMin[i] + mesh->BndMax[i]) * 0.5f;
+          				if(i == 1) cen += comy;
+          				type_meshoffset[i] -= cen;
+          			}
+          		}
+          		return r;
+          	}
+          };
+
+          class EntityProp : public EntityMesh {
+          public:
+          	Mat3 R;	//Rows are the body's axes in world space.
+          	Vec3 w;	//Angular velocity, world space.
+          	float invIb[3];	//Inverse inertia (unit mass) around the body axes.
+          	int npts;
+          	Vec3 pts[PROP_MAXPTS];	//Contact points on the shape, relative to the centre of mass, body space.
+          	float rad;
+          public:
+          	EntityProp(EntityTypeBase *et, Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0) : EntityMesh(et, Pos, Rot, Vel, id, flags){
+          		EntityPropType *TP = (EntityPropType*)TypePtr;
+          		CanCollide = true;
+          		Rot3ToMat3(Rotation, R);
+          		ClearVec3(w);
+          		float h[3] = {0.5f, 0.5f, 0.5f};
+          		float comy = 0.0f;
+          		if(TP->mesh){
+          			for(int i = 0; i < 3; i++) h[i] = std::max(0.05f, (TP->mesh->BndMax[i] - TP->mesh->BndMin[i]) * 0.5f);
+          			comy = TP->comy;
+          		}
+          		float cr = std::max(h[0], h[2]);
+          		npts = 0;
+          		if(TP->type_shape == 0){
+          			for(int k = 0; k < 8; k++){
+          				pts[npts][0] = (k & 1) ? h[0] : -h[0];
+          				pts[npts][1] = ((k & 2) ? h[1] : -h[1]) - comy;
+          				pts[npts][2] = (k & 4) ? h[2] : -h[2];
+          				npts++;
+          			}
+          			invIb[0] = 1.0f / std::max(0.001f, (h[1] * h[1] + h[2] * h[2]) / 3.0f);
+          			invIb[1] = 1.0f / std::max(0.001f, (h[0] * h[0] + h[2] * h[2]) / 3.0f);
+          			invIb[2] = 1.0f / std::max(0.001f, (h[0] * h[0] + h[1] * h[1]) / 3.0f);
+          		}else{
+          			for(int ring = 0; ring < 2; ring++){
+          				for(int k = 0; k < 12; k++){
+          					if(TP->type_shape == 2 && ring == 1) break;	//A cone has only the base ring and the point.
+          					float a = (float)k * (PI2 / 12.0f);
+          					pts[npts][0] = cosf(a) * cr;
+          					pts[npts][1] = (ring ? h[1] : -h[1]) - comy;
+          					pts[npts][2] = sinf(a) * cr;
+          					npts++;
+          				}
+          			}
+          			if(TP->type_shape == 2){
+          				pts[npts][0] = 0.0f; pts[npts][1] = h[1] - comy; pts[npts][2] = 0.0f;
+          				npts++;
+          			}
+          			float side = (3.0f * cr * cr + 4.0f * h[1] * h[1]) / 12.0f;
+          			float axis = cr * cr * 0.5f;
+          			if(TP->type_shape == 2){ side *= 0.75f; axis *= 0.6f; }
+          			invIb[0] = invIb[2] = 1.0f / std::max(0.001f, side);
+          			invIb[1] = 1.0f / std::max(0.001f, axis);
+          		}
+          		//Collision box for tanks and shells, relative to the centre of mass.
+          		BoundMin[0] = -h[0];  BoundMin[1] = -h[1] - comy;  BoundMin[2] = -h[2];
+          		BoundMax[0] = h[0];   BoundMax[1] = h[1] - comy;   BoundMax[2] = h[2];
+          		float my = std::max(fabsf(BoundMin[1]), fabsf(BoundMax[1]));
+          		BoundRad = sqrtf(h[0] * h[0] + my * my + h[2] * h[2]);
+          		rad = BoundRad;
+          		Mass = std::max(1.0f, Mass);
+          	}
+          	void IinvMul(const Vec3 t, Vec3 out){
+          		Vec3 l;
+          		Vec3IMulMat3(t, R, l);
+          		for(int i = 0; i < 3; i++) l[i] *= invIb[i];
+          		Vec3MulMat3(l, R, out);
+          	}
+          	void Impulse(const Vec3 point, const Vec3 J){	//Unit mass: J is a change in velocity at a world space point.
+          		Vec3 r, t, dw;
+          		SubVec3(point, Position, r);
+          		AddVec3(J, Velocity);
+          		CrossVec3(r, J, t);
+          		IinvMul(t, dw);
+          		AddVec3(dw, w);
+          	}
+          	float GroundAt(float x, float z, float yref){
+          		float h = VW->Map.FGetI(x, -z);
+          		float f = FloorQuery(x, z, yref + 0.6f);
+          		return f > h ? f : h;
+          	}
+          	void GroundNormal(float x, float z, float yref, Vec3 n){
+          		float d = 0.4f;
+          		float dx = (GroundAt(x + d, z, yref) - GroundAt(x - d, z, yref)) / (2.0f * d);
+          		float dz = (GroundAt(x, z + d, yref) - GroundAt(x, z - d, yref)) / (2.0f * d);
+          		n[0] = -dx; n[1] = 1.0f; n[2] = -dz;
+          		NormVec3(n);
+          	}
+          	void Step(float h){
+          		EntityPropType *TP = (EntityPropType*)TypePtr;
+          		Vec3 g;
+          		CopyVec3(VW->gravity, g);
+          		if(LengthVec3(g) < 0.1f){ g[0] = 0.0f; g[1] = -9.81f; g[2] = 0.0f; }
+          		ScaleAddVec3(g, h, Velocity);
+          		ScaleAddVec3(Velocity, h, Position);
+          		for(int i = 0; i < 3; i++){	//Spin the body axes.
+          			Vec3 c;
+          			CrossVec3(w, R[i], c);
+          			ScaleAddVec3(c, h, R[i]);
+          		}
+          		NormVec3(R[1]);
+          		{ float d = DotVec3(R[0], R[1]); ScaleAddVec3(R[1], -d, R[0]); NormVec3(R[0]); }
+          		{ float d0 = DotVec3(R[2], R[0]), d1 = DotVec3(R[2], R[1]); ScaleAddVec3(R[0], -d0, R[2]); ScaleAddVec3(R[1], -d1, R[2]); NormVec3(R[2]); }
+          		//Water: buoyant, with drag.
+          		bool inwater = Position[1] < WATERHEIGHT - 0.1f;
+          		if(inwater){
+          			Velocity[1] += 14.0f * h;
+          			float dr = std::max(0.0f, 1.0f - 2.5f * h);
+          			ScaleVec3(Velocity, dr);
+          			ScaleVec3(w, dr);
+          		}
+          		//Ground contacts.
+          		float maxpen = 0.0f;
+          		bool touching = false;
+          		for(int it = 0; it < 3; it++){
+          			for(int k = 0; k < npts; k++){
+          				Vec3 r, p;
+          				Vec3MulMat3(pts[k], R, r);
+          				AddVec3(Position, r, p);
+          				float pen = GroundAt(p[0], p[2], p[1]) - p[1];
+          				if(pen <= 0.0f) continue;
+          				touching = true;
+          				if(pen > maxpen) maxpen = pen;
+          				Vec3 n, vp, wxr;
+          				GroundNormal(p[0], p[2], p[1], n);
+          				CrossVec3(w, r, wxr);
+          				AddVec3(Velocity, wxr, vp);
+          				float vn = DotVec3(vp, n);
+          				if(vn >= 0.0f) continue;
+          				Vec3 rxn, irxn, c;
+          				CrossVec3(r, n, rxn);
+          				IinvMul(rxn, irxn);
+          				CrossVec3(irxn, r, c);
+          				float den = 1.0f + DotVec3(n, c);
+          				float e = (it == 0 && vn < -3.0f) ? TP->type_bounce : 0.0f;
+          				float jn = -(1.0f + e) * vn / den;
+          				Vec3 J, ap;
+          				ScaleVec3(n, jn, J);
+          				Impulse(p, J);
+          				//Friction along the ground.
+          				CrossVec3(w, r, wxr);
+          				AddVec3(Velocity, wxr, vp);
+          				Vec3 vt;
+          				ScaleAddVec3(n, -DotVec3(vp, n), vp, vt);
+          				float vtl = LengthVec3(vt);
+          				if(vtl > 1e-4f){
+          					Vec3 t, rxt, irxt, c2;
+          					ScaleVec3(vt, 1.0f / vtl, t);
+          					CrossVec3(r, t, rxt);
+          					IinvMul(rxt, irxt);
+          					CrossVec3(irxt, r, c2);
+          					float dent = 1.0f + DotVec3(t, c2);
+          					float jt = std::min(vtl / dent, TP->type_friction * jn);
+          					ScaleVec3(t, -jt, J);
+          					Impulse(p, J);
+          				}
+          			}
+          		}
+          		if(maxpen > 0.0f) Position[1] += std::min(0.5f, maxpen * 0.8f);
+          		if(touching){
+          			float ad = std::max(0.0f, 1.0f - TP->type_angdamp * h);
+          			ScaleVec3(w, ad);
+          			float ld = std::max(0.0f, 1.0f - TP->type_lindamp * h);
+          			Velocity[0] *= ld; Velocity[2] *= ld;
+          			if(DotVec3(Velocity, Velocity) < 0.0025f && DotVec3(w, w) < 0.01f){ ClearVec3(Velocity); ClearVec3(w); }
+          		}else{
+          			float ad = std::max(0.0f, 1.0f - 0.05f * h);
+          			ScaleVec3(w, ad);
+          		}
+          	}
+          	void PropVsProp(){
+          		if(!VW->CheckCollision(this, GROUP_PROP)) return;
+          		EntityBase *col;
+          		Vec3 colpnt;
+          		while((col = VW->NextCollider(colpnt))){
+          			if(!CmpLower(col->TypePtr->cname, "prop")) continue;
+          			if(col->GID < GID) continue;	//Each pair once.
+          			EntityProp *o = (EntityProp*)col;
+          			Vec3 d;
+          			SubVec3(o->Position, Position, d);
+          			float dist = LengthVec3(d);
+          			if(dist < 0.01f){ SetVec3(1.0f, 0.0f, 0.0f, d); dist = 0.01f; }
+          			else ScaleVec3(d, 1.0f / dist);
+          			float over = (rad + o->rad) * 0.6f - dist;
+          			if(over > 0.0f){
+          				ScaleAddVec3(d, -over * 0.5f, Position);
+          				ScaleAddVec3(d, over * 0.5f, o->Position);
+          			}
+          			Vec3 rel;
+          			SubVec3(o->Velocity, Velocity, rel);
+          			float ap = -DotVec3(rel, d);	//Closing speed.
+          			if(ap > 0.0f){
+          				Vec3 J;
+          				ScaleVec3(d, -ap * 0.65f, J);
+          				Impulse(colpnt, J);
+          				ScaleVec3(d, ap * 0.65f, J);
+          				o->Impulse(colpnt, J);
+          			}
+          		}
+          	}
+          	bool Think(){
+          		EntityPropType *TP = (EntityPropType*)TypePtr;
+          		if(!TP->mesh) return false;
+          		float dt = VW->FrameFrac();
+          		if(dt > 0.05f) dt = 0.05f;
+          		if(dt > 0.0f){
+          			int steps = (int)ceilf(dt / 0.012f);
+          			if(steps < 1) steps = 1;
+          			for(int s = 0; s < steps; s++) Step(dt / (float)steps);
+          			PropVsProp();
+          		}
+          		Mat3ToRot3(R, Rotation);
+          		Rebucket();
+          		return EntityMesh::Think();
+          	}
+          	bool CollisionWith(EntityBase *c, Vec3 colpnt){
+          		EntityPropType *TP = (EntityPropType*)TypePtr;
+          		if(!c || !c->TypePtr) return false;
+          		if(CmpLower(c->TypePtr->cname, "prop")) return false;	//Props push each other in Think.
+          		Vec3 rel;
+          		SubVec3(c->Velocity, Velocity, rel);
+          		if(CmpLower(c->TypePtr->cname, "projectile")){	//A shell or its splash: a knock, with some spin from where it hits.
+          			Vec3 J;
+          			ScaleVec3(rel, TP->type_shellpush, J);
+          			float len = LengthVec3(J);
+          			if(len > TP->type_maxknock) ScaleVec3(J, TP->type_maxknock / len);
+          			J[1] += 0.25f * std::min(len, TP->type_maxknock);
+          			Impulse(colpnt, J);
+          			return false;
+          		}
+          		if(CmpLower(c->TypePtr->cname, "racetank")){
+          			Vec3 n;
+          			SubVec3(Position, c->Position, n);
+          			n[1] *= 0.3f;
+          			if(LengthVec3(n) < 0.001f) SetVec3(0.0f, 1.0f, 0.0f, n);
+          			NormVec3(n);
+          			float ap = DotVec3(rel, n);	//Tank closing in on the prop along the push direction.
+          			if(ap > 0.0f){
+          				Vec3 J, t;
+          				ScaleVec3(n, ap * 1.25f * TP->type_tankpush, J);
+          				ScaleAddVec3(n, -DotVec3(rel, n), rel, t);	//Sliding part: the tank drags the prop along a little.
+          				ScaleAddVec3(t, 0.25f * TP->type_tankpush, J);
+          				float len = LengthVec3(J);
+          				if(len > 25.0f) ScaleVec3(J, 25.0f / len);
+          				Impulse(colpnt, J);
+          			}else{
+          				ScaleAddVec3(n, 0.03f, Position);	//Resting against the tank: ease out of it.
+          			}
+          			return true;
+          		}
+          		return false;
+          	}
+          };
+          EntityBase *EntityPropType::CreateEntity(Vec3 Pos, Rot3 Rot, Vec3 Vel, int id, int flags){
+          	return new EntityProp(this, Pos, Rot, Vel, id, flags);
+          }
+
+          #endif
+          '''
+          open("src/game/EntityProp.h", "wb").write(PROP.replace("\n", "\r\n").encode("latin1"))
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "TextLine.hpp"\n', '#include "TextLine.hpp"\n#include "EntityProp.h"\n', "include")
+          s = once(s, '			if(strcasecmp(superclass, "building") == 0) return new EntityBuildingType(cfg, superclass, subclass);\n', '			if(strcasecmp(superclass, "building") == 0) return new EntityBuildingType(cfg, superclass, subclass);\n			if(strcasecmp(superclass, "prop") == 0) return new EntityPropType(cfg, superclass, subclass);\n', "creator")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
