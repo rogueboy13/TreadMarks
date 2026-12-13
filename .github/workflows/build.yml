@@ -6374,6 +6374,47 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Tank marker distance
+        shell: bash
+        run: |
+          # Tank markers only within MarkerDistance (config.cfg, game units, default 150; 0 = any distance). Also saves the line-of-sight walk for far tanks.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/Terrain.h"
+          s, crlf = load(p)
+          s = once(s, "extern float g_shadowRange, g_shadowStrength, g_shadowBias;", "extern float g_shadowRange, g_shadowStrength, g_shadowBias;\nextern float g_markerDist;\t//Tank markers are shown within this distance (0 = any).", "Terrain.h")
+          save(p, s, crlf)
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "float g_shadowRange = 70.0f, g_shadowStrength = 0.45f, g_shadowBias = 0.0007f;", "float g_shadowRange = 70.0f, g_shadowStrength = 0.45f, g_shadowBias = 0.0007f;\nfloat g_markerDist = 150.0f;", "Terrain.cpp")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, '		if(cfg.FindKey("ShadowBias")) cfg.GetFloatVal(&g_shadowBias);\n', '		if(cfg.FindKey("ShadowBias")) cfg.GetFloatVal(&g_shadowBias);\n		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n', "config key")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "				int msteps = (int)(mlen / 1.0f);\n				if(msteps > 1500) msteps = 1500;\n", "				if(g_markerDist > 0.0f && mlen > g_markerDist) mhid = true;	//Too far for a marker.\n				int msteps = (int)(mlen / 1.0f);\n				if(msteps > 1500) msteps = 1500;\n", "distance")
+          s = once(s, "Any distance, but not through terrain.", "Within MarkerDistance (config.cfg), and not through terrain.", "comment")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
