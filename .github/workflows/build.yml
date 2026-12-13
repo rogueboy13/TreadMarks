@@ -6172,6 +6172,19 @@ jobs:
           		}
           		rad = BoundRad;
           		Mass = std::max(1.0f, Mass);
+          		if(TP->mesh){	//The map gives the middle of the mesh box; the body's origin is its centre of mass, so move to it.
+          			float d[3];
+          			for(int i = 0; i < 3; i++){
+          				float cen = (TP->mesh->BndMin[i] + TP->mesh->BndMax[i]) * 0.5f;
+          				float com = cen;
+          				if(i == 1) com += comy;
+          				if(TP->type_shape == 3 && TP->nhull >= 4) com = TP->hullcom[i];
+          				d[i] = com - cen;
+          			}
+          			Vec3 wd;
+          			Vec3MulMat3(d, R, wd);
+          			AddVec3(wd, Position);
+          		}
           	}
           	void IinvMul(const Vec3 t, Vec3 out){
           		Vec3 l;
