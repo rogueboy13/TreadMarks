@@ -5945,6 +5945,33 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Three digit bots, time and frag limits
+        shell: bash
+        run: |
+          # Bots, time limit and frag limit boxes take 3 digits (up to 999).
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/TankGUI.cpp"
+          s, crlf = load(p)
+          for key in ("AIAutoFillCount", "TimeLimit", "FragLimit"):
+              old = "String(CTankGame::Get().GetSettings()->%s), BID_%s, false, 4, FLAG_EDIT_INT);\n\t\te->SetInt(ATT_EDIT_MAXLENGTH, 2);" % (key, {"AIAutoFillCount": "AITanks", "TimeLimit": "TimeLimit", "FragLimit": "FragLimit"}[key])
+              s = once(s, old, old.replace("MAXLENGTH, 2", "MAXLENGTH, 3"), "maxlength " + key)
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
