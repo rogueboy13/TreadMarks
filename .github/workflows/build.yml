@@ -5997,7 +5997,9 @@ jobs:
           #define ENTITYPROP_H
 
           #include <vector>
-          #define PROP_MAXPTS 32
+          #include <set>
+          #include <tuple>
+          #define PROP_MAXPTS 96
           class EntityPropType : public EntityMeshType {
           public:
           	int type_shape;	//0 box, 1 cylinder standing up, 2 cone point up, 3 hull (the mesh's own outline).
@@ -6050,35 +6052,47 @@ jobs:
           			float hy = (mesh->BndMax[1] - mesh->BndMin[1]) * 0.5f;
           			comy = (type_shape == 2) ? -0.5f * hy : 0.0f;
           			if(type_shape == 3 && mesh->nVertex >= 4 && mesh->Vertex){	//Spread out points on the mesh surface: always the vertex farthest from those already picked.
-          				int n = mesh->nVertex;
-          				float cen[3] = {0, 0, 0};
-          				for(int v = 0; v < n; v++) for(int i = 0; i < 3; i++) cen[i] += mesh->Vertex[v][i] / (float)n;
-          				std::vector<float> mind(n, 1e30f);
-          				std::vector<int> pick;
-          				int best = 0;
-          				float bd = -1.0f;
-          				for(int v = 0; v < n; v++){
-          					float d = 0.0f;
-          					for(int i = 0; i < 3; i++) d += (mesh->Vertex[v][i] - cen[i]) * (mesh->Vertex[v][i] - cen[i]);
-          					if(d > bd){ bd = d; best = v; }
-          				}
-          				while(true){
-          					pick.push_back(best);
-          					for(int v = 0; v < n; v++){
-          						float d = 0.0f;
-          						for(int i = 0; i < 3; i++) d += (mesh->Vertex[v][i] - mesh->Vertex[best][i]) * (mesh->Vertex[v][i] - mesh->Vertex[best][i]);
-          						if(d < mind[v]) mind[v] = d;
+          				int n0 = mesh->nVertex;
+          				std::vector<int> uni;	//Distinct vertices only (strips and texture seams repeat positions).
+          				{
+          					std::set<std::tuple<int,int,int> > seen;
+          					for(int v = 0; v < n0; v++){
+          						std::tuple<int,int,int> key((int)floorf(mesh->Vertex[v][0] * 2000.0f), (int)floorf(mesh->Vertex[v][1] * 2000.0f), (int)floorf(mesh->Vertex[v][2] * 2000.0f));
+          						if(seen.insert(key).second) uni.push_back(v);
           					}
-          					if((int)pick.size() >= PROP_MAXPTS) break;
-          					bd = 1e-8f;
-          					int nb = -1;
-          					for(int v = 0; v < n; v++) if(mind[v] > bd){ bd = mind[v]; nb = v; }
-          					if(nb < 0) break;
-          					best = nb;
+          				}
+          				int n = (int)uni.size();
+          				float cen[3] = {0, 0, 0};
+          				for(int u = 0; u < n; u++) for(int i = 0; i < 3; i++) cen[i] += mesh->Vertex[uni[u]][i] / (float)n;
+          				std::vector<int> pick;
+          				if(n <= PROP_MAXPTS) pick = uni;
+          				else{	//Too many: spread the points out, always taking the vertex farthest from those already chosen.
+          					std::vector<float> mind(n, 1e30f);
+          					int best = 0;
+          					float bd = -1.0f;
+          					for(int u = 0; u < n; u++){
+          						float d = 0.0f;
+          						for(int i = 0; i < 3; i++) d += (mesh->Vertex[uni[u]][i] - cen[i]) * (mesh->Vertex[uni[u]][i] - cen[i]);
+          						if(d > bd){ bd = d; best = u; }
+          					}
+          					while(true){
+          						pick.push_back(uni[best]);
+          						for(int u = 0; u < n; u++){
+          							float d = 0.0f;
+          							for(int i = 0; i < 3; i++) d += (mesh->Vertex[uni[u]][i] - mesh->Vertex[uni[best]][i]) * (mesh->Vertex[uni[u]][i] - mesh->Vertex[uni[best]][i]);
+          							if(d < mind[u]) mind[u] = d;
+          						}
+          						if((int)pick.size() >= PROP_MAXPTS) break;
+          						bd = 1e-8f;
+          						int nb = -1;
+          						for(int u = 0; u < n; u++) if(mind[u] > bd){ bd = mind[u]; nb = u; }
+          						if(nb < 0) break;
+          						best = nb;
+          					}
           				}
           				nhull = (int)pick.size();
-          				for(int i = 0; i < 3; i++) hullcom[i] = 0.0f;
-          				for(int k = 0; k < nhull; k++) for(int i = 0; i < 3; i++){ hull[k][i] = mesh->Vertex[pick[k]][i]; hullcom[i] += hull[k][i] / (float)nhull; }
+          				for(int k = 0; k < nhull; k++) for(int i = 0; i < 3; i++) hull[k][i] = mesh->Vertex[pick[k]][i];
+          				for(int i = 0; i < 3; i++) hullcom[i] = cen[i];	//Centre of mass: the middle of all the mesh points, not just the chosen ones.
           			}
           			for(int i = 0; i < 3; i++){
           				float cen = (mesh->BndMin[i] + mesh->BndMax[i]) * 0.5f;
@@ -6482,6 +6496,103 @@ jobs:
           s, crlf = load(p)
           s = once(s, "				int msteps = (int)(mlen / 1.0f);\n				if(msteps > 1500) msteps = 1500;\n", "				if(g_markerDist > 0.0f && mlen > g_markerDist) mhid = true;	//Too far for a marker.\n				int msteps = (int)(mlen / 1.0f);\n				if(msteps > 1500) msteps = 1500;\n", "distance")
           s = once(s, "Any distance, but not through terrain.", "Within MarkerDistance (config.cfg), and not through terrain.", "comment")
+          save(p, s, crlf)
+          PYEOF
+
+      - name: Vertex colors and animated textures
+        shell: bash
+        run: |
+          # Vertex colors (LUV chunk VCOL) and animated textures (ScrollU / ScrollV / FlipFrames ... keys of mesh entities).
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          # ---- Poly.h: per-corner colors on polygons, a flag on the mesh, UV animation fields on the mesh object
+          p = "src/game/Poly.h"
+          s, crlf = load(p)
+          s = once(s, "	char Flags;\n	char Group;\n	char pad1;\n	char pad2;\n", "	char Flags;\n	char Group;\n	char pad1;\n	char pad2;\n	unsigned char VC[3][3];	//Vertex color of each corner (255 = unchanged), from the LUV file's VCOL chunk.\n", "Poly3D members")
+          s = once(s, "Poly3D(){ Points[0] = Points[1] = Points[2] = NULL; Flags = Group = 0; return;};", "Poly3D(){ Points[0] = Points[1] = Points[2] = NULL; Flags = Group = 0; for(int i = 0; i < 9; i++) VC[i / 3][i % 3] = 255; return;};", "Poly3D ctor")
+          s = once(s, "	int LodLevel;\n	Image *texture;\npublic:\n	Mesh(){", "	int LodLevel;\n	Image *texture;\n	bool HasVCol;	//The mesh came with vertex colors.\npublic:\n	Mesh(){", "Mesh member")
+          s = once(s, "		NextLOD = NULL;\n		texture = NULL;\n	};", "		NextLOD = NULL;\n		texture = NULL;\n		HasVCol = false;\n	};", "Mesh ctor")
+          s = once(s, "	bool TileV;	//Draw with GL_REPEAT on the V axis.\n", "	bool TileV;	//Draw with GL_REPEAT on the V axis.\n	float UVOffsetU, UVScaleU, UVScaleV;	//Texture animation: u = U * UVScaleU + UVOffsetU, v = V * UVScaleV + UVOffsetV.\n	bool TileUV;	//Draw with GL_REPEAT on both axes (scrolling).\n", "MeshObject members")
+          s = once(s, "UVOffsetV(0), TileV(false), Darken(0) { };", "UVOffsetV(0), TileV(false), UVOffsetU(0), UVScaleU(1), UVScaleV(1), TileUV(false), Darken(0) { };", "MeshObject ctor")
+          save(p, s, crlf)
+
+          # ---- Mesh.cpp: rotate colors with the corners when strips are made, read the VCOL chunk
+          p = "src/game/Mesh.cpp"
+          s, crlf = load(p)
+          s = once(s, "	p.UV.U[2] = tu; p.UV.V[2] = tv;\n}", "	p.UV.U[2] = tu; p.UV.V[2] = tv;\n	for(int k = 0; k < 3; k++){ unsigned char tc = p.VC[0][k]; p.VC[0][k] = p.VC[1][k]; p.VC[1][k] = p.VC[2][k]; p.VC[2][k] = tc; }\n}", "RotPtsDown")
+          s = once(s, "	p.UV.U[0] = tu; p.UV.V[0] = tv;\n}", "	p.UV.U[0] = tu; p.UV.V[0] = tv;\n	for(int k = 0; k < 3; k++){ unsigned char tc = p.VC[2][k]; p.VC[2][k] = p.VC[1][k]; p.VC[1][k] = p.VC[0][k]; p.VC[0][k] = tc; }\n}", "RotPtsUp")
+          s = once(s, "							iff.ReadFloat();\n							iff.ReadFloat();\n						}\n					}\n				}\n				return true;", "							iff.ReadFloat();\n							iff.ReadFloat();\n						}\n					}\n				}\n				if(iff.FindChunk(\"VCOL\") >= 4){	//Optional vertex colors, one 0x00RRGGBB long per polygon corner.\n					int nc = (int)iff.ReadLong();\n					for(i = 0; i < std::min(nc, nPoly); i++){\n						for(j = 0; j < 3; j++){\n							unsigned long c = iff.ReadLong();\n							Poly[i].VC[j][0] = (unsigned char)((c >> 16) & 255);\n							Poly[i].VC[j][1] = (unsigned char)((c >> 8) & 255);\n							Poly[i].VC[j][2] = (unsigned char)(c & 255);\n						}\n					}\n					HasVCol = true;\n				}\n				return true;", "LoadUV")
+          s = once(s, "	if(VertNorm) delete [] VertNorm;  VertNorm = NULL;  nVertNorm = 0;\n", "	if(VertNorm) delete [] VertNorm;  VertNorm = NULL;  nVertNorm = 0;\n	HasVCol = false;\n", "Free")
+          save(p, s, crlf)
+
+          # ---- GLPolyRender.cpp: draw the colors, apply the texture animation
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = once(s, "extern GLenum GL_Best_Clamp;\n", "extern GLenum GL_Best_Clamp;\n//Sets the vertex color, multiplied by the mesh's own vertex color for that polygon corner when it has one.\nstatic inline void TMCol(const Poly3D *pp, int i, bool vc, float r, float g, float b, float a){\n	if(vc) glColor4f(r * (float)pp->VC[i][0] * (1.0f / 255.0f), g * (float)pp->VC[i][1] * (1.0f / 255.0f), b * (float)pp->VC[i][2] * (1.0f / 255.0f), a);\n	else glColor4f(r, g, b, a);\n}\n", "helper")
+          s = once(s, "				if(thismesh->TileV && thismesh->Texture) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);\n", "				if(thismesh->TileV && thismesh->Texture) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);\n				if(thismesh->TileUV && thismesh->Texture){ glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT); }\n", "wrap")
+          s = once(s, "			Poly3D *pp = m->Poly;\n			for(int p = 0; p < m->nPoly; p++){\n", "			Poly3D *pp = m->Poly;\n			const bool vc = m->HasVCol;\n			for(int p = 0; p < m->nPoly; p++){\n", "vc flag")
+          s = once(s, "						tex[0][0] = pp->UV.U[0];  tex[0][1] = pp->UV.V[0] + thismesh->UVOffsetV;\n", "						tex[0][0] = pp->UV.U[0] * thismesh->UVScaleU + thismesh->UVOffsetU;  tex[0][1] = pp->UV.V[0] * thismesh->UVScaleV + thismesh->UVOffsetV;\n", "uv strip")
+          s = once(s, "for(int i = 0; i < 3; i++){ tex[i][0] = pp->UV.U[i];  tex[i][1] = pp->UV.V[i] + thismesh->UVOffsetV; }", "for(int i = 0; i < 3; i++){ tex[i][0] = pp->UV.U[i] * thismesh->UVScaleU + thismesh->UVOffsetU;  tex[i][1] = pp->UV.V[i] * thismesh->UVScaleV + thismesh->UVOffsetV; }", "uv poly")
+          # strip continuation (one point)
+          old = "						glColor4f(l, l, l, opac);\n						glTexCoord2fv(&tex[0][0]);\n"
+          if s.count(old) != 2: sys.exit("PATCH FAILED: strip flat/smooth color matched %d, expected 2" % s.count(old))
+          s = s.replace(old, "						TMCol(pp, 0, vc, l, l, l, opac);\n						glTexCoord2fv(&tex[0][0]);\n")
+          s = once(s, "						glColor4f(LightScale * edge, LightScale * edge, LightScale * edge, opac * edge);\n						glTexCoord2fv(&tex[0][0]);\n", "						TMCol(pp, 0, vc, LightScale * edge, LightScale * edge, LightScale * edge, opac * edge);\n						glTexCoord2fv(&tex[0][0]);\n", "strip edge")
+          s = once(s, "					}else{	//COLMODE_SOLID\n						glTexCoord2fv(&tex[0][0]);\n", "					}else{	//COLMODE_SOLID\n						if(vc) TMCol(pp, 0, true, LightScale, LightScale, LightScale, opac);\n						glTexCoord2fv(&tex[0][0]);\n", "strip solid")
+          # new strip (three points)
+          s = once(s, "						glColor4f(l, l, l, opac);\n						for(int i = 0; i < 3; i++){\n							glTexCoord2fv(&tex[i][0]);\n", "						if(!vc) glColor4f(l, l, l, opac);\n						for(int i = 0; i < 3; i++){\n							if(vc) TMCol(pp, i, true, l, l, l, opac);\n							glTexCoord2fv(&tex[i][0]);\n", "poly flat")
+          s = once(s, "							glColor4f(l, l, l, opac);\n							glTexCoord2fv(&tex[i][0]);\n", "							TMCol(pp, i, vc, l, l, l, opac);\n							glTexCoord2fv(&tex[i][0]);\n", "poly smooth")
+          s = once(s, "							glColor4f(LightScale * edge, LightScale * edge, LightScale * edge, opac * edge);\n							glTexCoord2fv(&tex[i][0]);\n", "							TMCol(pp, i, vc, LightScale * edge, LightScale * edge, LightScale * edge, opac * edge);\n							glTexCoord2fv(&tex[i][0]);\n", "poly edge")
+          s = once(s, "						glColor4f(LightScale, LightScale, LightScale, opac);\n						for(int i = 0; i < 3; i++){\n							glTexCoord2fv(&tex[i][0]);\n", "						if(!vc) glColor4f(LightScale, LightScale, LightScale, opac);\n						for(int i = 0; i < 3; i++){\n							if(vc) TMCol(pp, i, true, LightScale, LightScale, LightScale, opac);\n							glTexCoord2fv(&tex[i][0]);\n", "poly solid")
+          s = once(s, "				pp++;\n			}\n			glEnd();\n", "				pp++;\n			}\n			glEnd();\n			if(thismesh->TileUV && thismesh->Texture){ glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_Best_Clamp); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_Best_Clamp); }\n", "restore wrap")
+          save(p, s, crlf)
+
+          # ---- EntityBase: keys scrollu, scrollv, flipframes, flipcols, fliprows, flipfps
+          p = "src/game/EntityBase.h"
+          s, crlf = load(p)
+          s = once(s, "	int type_secondaryfrustum;\npublic:\n	EntityMeshType(", "	int type_secondaryfrustum;\n	float type_scrollu, type_scrollv, type_flipfps;	//Animated texture: scroll speed (textures per second), or a flipbook of frames laid out in a grid.\n	int type_flipframes, type_flipcols, type_fliprows;\npublic:\n	EntityMeshType(", "type members")
+          save(p, s, crlf)
+
+          p = "src/game/EntityBase.cpp"
+          s, crlf = load(p)
+          s = once(s, "	type_secondaryfrustum = 0;\n	constmovement = 0;\n", "	type_secondaryfrustum = 0;\n	type_scrollu = type_scrollv = 0.0f;\n	type_flipfps = 8.0f;\n	type_flipframes = 0;\n	type_flipcols = type_fliprows = 1;\n	constmovement = 0;\n", "type init")
+          s = once(s, "		if(cfg->FindKey(\"SecondaryFrustum \")) cfg->GetIntVal(&type_secondaryfrustum);\n", "		if(cfg->FindKey(\"SecondaryFrustum \")) cfg->GetIntVal(&type_secondaryfrustum);\n		if(cfg->FindKey(\"scrollu\")) cfg->GetFloatVal(&type_scrollu);\n		if(cfg->FindKey(\"scrollv\")) cfg->GetFloatVal(&type_scrollv);\n		if(cfg->FindKey(\"flipframes\")) cfg->GetIntVal(&type_flipframes);\n		if(cfg->FindKey(\"flipcols\")) cfg->GetIntVal(&type_flipcols);\n		if(cfg->FindKey(\"fliprows\")) cfg->GetIntVal(&type_fliprows);\n		if(cfg->FindKey(\"flipfps\")) cfg->GetFloatVal(&type_flipfps);\n", "type keys")
+          s = once(s, "	meshobj.Configure(TP->texture, TP->mesh, meshobj.Orient, tpos, TP->type_rendflags, fade, BoundRad, TP->type_lodbias);\n", """	meshobj.Configure(TP->texture, TP->mesh, meshobj.Orient, tpos, TP->type_rendflags, fade, BoundRad, TP->type_lodbias);
+          	if(TP->type_flipframes > 1 || TP->type_scrollu != 0.0f || TP->type_scrollv != 0.0f){	//Animated texture.
+          		double tsec = (double)VW->Time() * 0.001;
+          		float su = 1.0f, sv = 1.0f, ou = 0.0f, ov = 0.0f;
+          		if(TP->type_flipframes > 1){	//Flipbook: the texture is a grid of frames, row by row from the top; the mesh's UVs cover one whole frame.
+          			int cols = TP->type_flipcols > 1 ? TP->type_flipcols : 1, rows = TP->type_fliprows > 1 ? TP->type_fliprows : 1;
+          			int frames = TP->type_flipframes < cols * rows ? TP->type_flipframes : cols * rows;
+          			float fps = TP->type_flipfps > 0.01f ? TP->type_flipfps : 0.01f;
+          			int fr = (int)(fmod(tsec * fps, (double)frames));
+          			float eu = 0.0f, ev = 0.0f;	//Half a texel in from the frame's edge so neighbouring frames don't bleed in.
+          			if(meshobj.Texture){
+          				int tw = (int)meshobj.Texture->Width(), th = (int)meshobj.Texture->Height();
+          				eu = 0.5f / (float)(tw > 1 ? tw : 1);  ev = 0.5f / (float)(th > 1 ? th : 1);
+          			}
+          			su = 1.0f / (float)cols - 2.0f * eu;  sv = 1.0f / (float)rows - 2.0f * ev;
+          			ou = (float)(fr % cols) / (float)cols + eu;  ov = (float)(fr / cols) / (float)rows + ev;
+          		}else{
+          			ou = (float)fmod(tsec * TP->type_scrollu, 1.0);
+          			ov = (float)fmod(tsec * TP->type_scrollv, 1.0);
+          		}
+          		meshobj.UVScaleU = su;  meshobj.UVScaleV = sv;  meshobj.UVOffsetU = ou;  meshobj.UVOffsetV = ov;  meshobj.TileUV = true;
+          	}
+          """, "think")
           save(p, s, crlf)
           PYEOF
 
