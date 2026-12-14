@@ -6683,10 +6683,10 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
-      - name: Barrel crosshair
+      - name: Customisable crosshairs
         shell: bash
         run: |
-          # Barrel crosshair for fixed-gun (turretless) tanks: a white ring where the barrel's shot would land, drawn beside the normal crosshair. config.cfg: BarrelCrosshair = 1 (default) / 0.
+          # Customisable crosshairs. The normal one (CrosshairStyle 0 = the original +, 1 plus, 2 dot, 3 ring, 4 ring and dot, 5 none) and a barrel crosshair for fixed-gun tanks (BarrelCrosshair 1/0, BarrelCrosshairStyle default 3). Each has Size, Thickness, Gap, Color (r g b 0..1) and Alpha keys in config.cfg.
           python - <<'PYEOF'
           import sys
 
@@ -6704,28 +6704,30 @@ jobs:
 
           p = "src/game/Terrain.h"
           s, crlf = load(p)
-          s = once(s, "extern float g_markerDist;", "extern int g_barrelCross;\t//Barrel crosshair for fixed-gun tanks.\nextern float g_markerDist;", "Terrain.h")
+          s = once(s, "extern float g_markerDist;", "struct TMXhair{ int style; float size, thick, gap, r, g, b, a; };\t//Crosshair look (config.cfg).\nextern TMXhair g_xhMain, g_xhBarrel;\nextern int g_barrelCross;\t//Barrel crosshair for fixed-gun tanks.\nextern float g_markerDist;", "Terrain.h")
           save(p, s, crlf)
 
           p = "src/game/Terrain.cpp"
           s, crlf = load(p)
-          s = once(s, "float g_markerDist = 150.0f;", "float g_markerDist = 150.0f;\nint g_barrelCross = 1;", "Terrain.cpp")
+          s = once(s, "float g_markerDist = 150.0f;", "float g_markerDist = 150.0f;\nint g_barrelCross = 1;\nTMXhair g_xhMain = {0, 0.016f, 0.0035f, 0.004f, 1.0f, 1.0f, 1.0f, 0.95f};\nTMXhair g_xhBarrel = {3, 0.011f, 0.003f, 0.004f, 1.0f, 1.0f, 1.0f, 0.95f};", "Terrain.cpp")
           save(p, s, crlf)
 
           p = "src/game/TankGame.cpp"
           s, crlf = load(p)
-          s = once(s, '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n', '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n		if(cfg.FindKey("BarrelCrosshair")) cfg.GetIntVal(&g_barrelCross);\n', "config key")
+          s = once(s, '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n', '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n		if(cfg.FindKey("BarrelCrosshair")) cfg.GetIntVal(&g_barrelCross);\n		{ const char *xp[2] = {"Crosshair", "BarrelCrosshair"}; TMXhair *xt[2] = {&g_xhMain, &g_xhBarrel};\n			for(int xi = 0; xi < 2; xi++){ char kb[64];\n				sprintf(kb, "%sStyle", xp[xi]); if(cfg.FindKey(kb)) cfg.GetIntVal(&xt[xi]->style);\n				sprintf(kb, "%sSize", xp[xi]); if(cfg.FindKey(kb)) cfg.GetFloatVal(&xt[xi]->size);\n				sprintf(kb, "%sThickness", xp[xi]); if(cfg.FindKey(kb)) cfg.GetFloatVal(&xt[xi]->thick);\n				sprintf(kb, "%sGap", xp[xi]); if(cfg.FindKey(kb)) cfg.GetFloatVal(&xt[xi]->gap);\n				sprintf(kb, "%sAlpha", xp[xi]); if(cfg.FindKey(kb)) cfg.GetFloatVal(&xt[xi]->a);\n				sprintf(kb, "%sColor", xp[xi]); if(cfg.FindKey(kb)){ float cv[3] = {1.0f, 1.0f, 1.0f}; cfg.GetFloatVals(cv, 3); xt[xi]->r = cv[0]; xt[xi]->g = cv[1]; xt[xi]->b = cv[2]; }\n			} }\n', "config key")
+          s = once(s, "EntityBase *crossent = VW.GetEntity(CrosshairID); if(!crossent){", "EntityBase *crossent = VW.GetEntity(CrosshairID); if(!crossent && g_xhMain.style == 0){", "plus crosshair")
           save(p, s, crlf)
 
           p = "src/game/EntityTank.h"
           s, crlf = load(p)
-          s = once(s, "	Chamfered2DBoxObject trimarkedge, trimarkfill;", "	Chamfered2DBoxObject barrelxe[24], barrelxf[24];	//Barrel crosshair ring (fixed-gun tanks): dark backing and white segments.\n	Chamfered2DBoxObject trimarkedge, trimarkfill;", "EntityTank.h")
+          s = once(s, "	Chamfered2DBoxObject trimarkedge, trimarkfill;", "	Chamfered2DBoxObject xhmain_e[50], xhmain_f[50], xhbar_e[50], xhbar_f[50];	//Crosshair pieces: dark backing and coloured fill, for the normal and the barrel crosshair.\n	Chamfered2DBoxObject trimarkedge, trimarkfill;", "EntityTank.h")
           save(p, s, crlf)
 
           p = "src/game/EntityRacetank.cpp"
           s, crlf = load(p)
           new = r'''		TMLocalTeam = teamid;
-          		if(g_barrelCross && health > 0.0f && !ghost && turretattached && TP->turretmesh && TP->type_fixedgun && !(activeslot == 1 && weaponslot[1])){	//Where the barrel's shot would land.
+          		TMDrawXhair(xhmain_e, xhmain_f, g_xhMain, 0.5f, 0.5f, VW->PolyRend);
+          		if(g_barrelCross && health > 0.0f && !ghost && turretattached && TP->turretmesh && TP->type_fixedgun){	//Where the barrel's shot would land. The main gun stays fixed to the hull even while a bolt-on turret weapon is selected.
           			Vec3 btv = {0, 0, TP->turretmesh->BndMax[2]}, bv, bp;
           			if(TP->gunmesh) btv[2] = TP->gunmesh->BndMax[2];
           			Vec3MulMat3(btv, fixMat, bv); AddVec3(bv, fixMat[3], bp);
@@ -6752,20 +6754,46 @@ jobs:
           				float bsx = 0.5f + (bs[0] * biz) / (MAX(1.0f, VW->PolyRend->Cam.viewwidth) * 1.0f);
           				float bsy = 0.5f - (bs[1] * biz) / (MAX(1.0f, VW->PolyRend->Cam.viewheight) * 1.0f);
           				if(bsx > 0.02f && bsx < 0.98f && bsy > 0.02f && bsy < 0.98f){
-          					float bar = MAX(1.0f, VW->PolyRend->Cam.viewwidth) / MAX(1.0f, VW->PolyRend->Cam.viewheight);
-          					const float brad = 0.016f, bseg = 0.0042f, bedge = 0.0066f;
-          					for(int bi = 0; bi < 24; bi++){
-          						float ba = bi * (6.2831853f / 24.0f), bcx = bsx + cosf(ba) * brad, bcy = bsy + sinf(ba) * brad * bar;
-          						barrelxe[bi].Z = 3.0f; barrelxf[bi].Z = 2.5f;
-          						barrelxe[bi].Configure(bcx - bedge * 0.5f, bcy - bedge * bar * 0.5f, bedge, bedge * bar, 0.0f, 0.0f, 0.0f, 0.0f, 0.55f);
-          						barrelxf[bi].Configure(bcx - bseg * 0.5f, bcy - bseg * bar * 0.5f, bseg, bseg * bar, 0.0f, 1.0f, 1.0f, 1.0f, 0.95f);
-          					}
-          					for(int bi = 0; bi < 24; bi++) VW->PolyRend->AddOrthoObject(&barrelxe[bi]);
-          					for(int bi = 0; bi < 24; bi++) VW->PolyRend->AddOrthoObject(&barrelxf[bi]);
+          					TMDrawXhair(xhbar_e, xhbar_f, g_xhBarrel, bsx, bsy, VW->PolyRend);
           				}
           			}
           		}
           '''
+          helper = r"""
+          //Draws a crosshair of the given style at (cx, cy), screen fractions: a dark backing and a coloured fill per piece.
+          static void TMDrawXhair(Chamfered2DBoxObject *ed, Chamfered2DBoxObject *fl, const TMXhair &xh, float cx, float cy, PolyRender *PR){
+          	if(xh.style < 1 || xh.style > 4 || !PR) return;
+          	float bar = MAX(1.0f, PR->Cam.viewwidth) / MAX(1.0f, PR->Cam.viewheight);
+          	float rx[50], ry[50], rw[50], rh[50]; int n = 0;
+          	float t = std::max(0.0005f, xh.thick), g = std::max(0.0f, xh.gap), sz = std::max(0.002f, xh.size);
+          	if(xh.style == 1){	//Plus with a gap in the middle.
+          		rx[n] = cx - g - sz; ry[n] = cy - t * bar * 0.5f; rw[n] = sz; rh[n] = t * bar; n++;
+          		rx[n] = cx + g; ry[n] = cy - t * bar * 0.5f; rw[n] = sz; rh[n] = t * bar; n++;
+          		rx[n] = cx - t * 0.5f; ry[n] = cy - (g + sz) * bar; rw[n] = t; rh[n] = sz * bar; n++;
+          		rx[n] = cx - t * 0.5f; ry[n] = cy + g * bar; rw[n] = t; rh[n] = sz * bar; n++;
+          	}
+          	if(xh.style == 3 || xh.style == 4){	//Ring of small squares.
+          		int segs = (int)(6.2831853f * sz / (t * 0.8f)); if(segs < 12) segs = 12; if(segs > 48) segs = 48;
+          		for(int i = 0; i < segs; i++){
+          			float a = i * (6.2831853f / segs);
+          			rx[n] = cx + cosf(a) * sz - t * 0.5f; ry[n] = cy + sinf(a) * sz * bar - t * bar * 0.5f; rw[n] = t; rh[n] = t * bar; n++;
+          		}
+          	}
+          	if(xh.style == 2 || xh.style == 4){	//Dot.
+          		float d = t * 1.8f;
+          		rx[n] = cx - d * 0.5f; ry[n] = cy - d * bar * 0.5f; rw[n] = d; rh[n] = d * bar; n++;
+          	}
+          	float e = 0.0012f;
+          	for(int i = 0; i < n; i++){
+          		ed[i].Z = 3.0f; fl[i].Z = 2.5f;
+          		ed[i].Configure(rx[i] - e, ry[i] - e * bar, rw[i] + 2.0f * e, rh[i] + 2.0f * e * bar, 0.0f, 0.0f, 0.0f, 0.0f, 0.55f);
+          		fl[i].Configure(rx[i], ry[i], rw[i], rh[i], 0.0f, xh.r, xh.g, xh.b, xh.a);
+          	}
+          	for(int i = 0; i < n; i++) PR->AddOrthoObject(&ed[i]);
+          	for(int i = 0; i < n; i++) PR->AddOrthoObject(&fl[i]);
+          }
+          """
+          s = once(s, '#include "TankGame.h"\n', '#include "TankGame.h"\n' + helper, "xhair helper")
           s = once(s, "		TMLocalTeam = teamid;\n", new, "barrel crosshair")
           save(p, s, crlf)
           PYEOF
