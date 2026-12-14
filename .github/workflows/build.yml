@@ -6764,7 +6764,7 @@ jobs:
           static void TMDrawXhair(Chamfered2DBoxObject *ed, Chamfered2DBoxObject *fl, const TMXhair &xh, float cx, float cy, PolyRender *PR){
           	if(xh.style < 1 || xh.style > 4 || !PR) return;
           	float bar = MAX(1.0f, PR->Cam.viewwidth) / MAX(1.0f, PR->Cam.viewheight);
-          	float rx[50], ry[50], rw[50], rh[50]; int n = 0;
+          	float rx[50], ry[50], rw[50], rh[50]; int n = 0, rg = -1;
           	float t = std::max(0.0005f, xh.thick), g = std::max(0.0f, xh.gap), sz = std::max(0.002f, xh.size);
           	if(xh.style == 1){	//Plus with a gap in the middle.
           		rx[n] = cx - g - sz; ry[n] = cy - t * bar * 0.5f; rw[n] = sz; rh[n] = t * bar; n++;
@@ -6772,12 +6772,8 @@ jobs:
           		rx[n] = cx - t * 0.5f; ry[n] = cy - (g + sz) * bar; rw[n] = t; rh[n] = sz * bar; n++;
           		rx[n] = cx - t * 0.5f; ry[n] = cy + g * bar; rw[n] = t; rh[n] = sz * bar; n++;
           	}
-          	if(xh.style == 3 || xh.style == 4){	//Ring of small squares.
-          		int segs = (int)(6.2831853f * sz / (t * 0.8f)); if(segs < 12) segs = 12; if(segs > 48) segs = 48;
-          		for(int i = 0; i < segs; i++){
-          			float a = i * (6.2831853f / segs);
-          			rx[n] = cx + cosf(a) * sz - t * 0.5f; ry[n] = cy + sinf(a) * sz * bar - t * bar * 0.5f; rw[n] = t; rh[n] = t * bar; n++;
-          		}
+          	if(xh.style == 3 || xh.style == 4){	//Smooth ring, drawn by the renderer (chamfer -2): x, y = centre, w = radius, h = thickness.
+          		rg = n; rx[n] = cx; ry[n] = cy; rw[n] = sz; rh[n] = t; n++;
           	}
           	if(xh.style == 2 || xh.style == 4){	//Dot.
           		float d = t * 1.8f;
@@ -6786,8 +6782,13 @@ jobs:
           	float e = 0.0012f;
           	for(int i = 0; i < n; i++){
           		ed[i].Z = 3.0f; fl[i].Z = 2.5f;
-          		ed[i].Configure(rx[i] - e, ry[i] - e * bar, rw[i] + 2.0f * e, rh[i] + 2.0f * e * bar, 0.0f, 0.0f, 0.0f, 0.0f, 0.55f);
-          		fl[i].Configure(rx[i], ry[i], rw[i], rh[i], 0.0f, xh.r, xh.g, xh.b, xh.a);
+          		if(i == rg){
+          			ed[i].Configure(rx[i], ry[i], rw[i], rh[i] + 2.0f * e, -2.0f, 0.0f, 0.0f, 0.0f, 0.55f);
+          			fl[i].Configure(rx[i], ry[i], rw[i], rh[i], -2.0f, xh.r, xh.g, xh.b, xh.a);
+          		}else{
+          			ed[i].Configure(rx[i] - e, ry[i] - e * bar, rw[i] + 2.0f * e, rh[i] + 2.0f * e * bar, 0.0f, 0.0f, 0.0f, 0.0f, 0.55f);
+          			fl[i].Configure(rx[i], ry[i], rw[i], rh[i], 0.0f, xh.r, xh.g, xh.b, xh.a);
+          		}
           	}
           	for(int i = 0; i < n; i++) PR->AddOrthoObject(&ed[i]);
           	for(int i = 0; i < n; i++) PR->AddOrthoObject(&fl[i]);
@@ -6795,6 +6796,33 @@ jobs:
           """
           s = once(s, '#include "TankGame.h"\n', '#include "TankGame.h"\n' + helper, "xhair helper")
           s = once(s, "		TMLocalTeam = teamid;\n", new, "barrel crosshair")
+          save(p, s, crlf)
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "../Terrain.h"\n', '#include "../Terrain.h"\n#include <cmath>\n', "GL cmath")
+          ring = r"""	if(thisbox->chamferwidth <= -1.5f){	//Smooth ring: x, y = centre, w = radius, h = thickness (screen width fractions; y is stretched to stay round).
+          		float rar = MAX(1.0f, PR->Cam.viewwidth) / MAX(1.0f, PR->Cam.viewheight);
+          		float rro = thisbox->w + thisbox->h * 0.5f, rri = thisbox->w - thisbox->h * 0.5f;
+          		if(rri < 0.0f) rri = 0.0f;
+          		GLboolean RTexOn;
+          		glGetBooleanv(GL_TEXTURE_2D, &RTexOn);
+          		if(RTexOn) glDisable(GL_TEXTURE_2D);
+          		glDisable(GL_CULL_FACE);
+          		glBegin(GL_TRIANGLE_STRIP);
+          		glColor4f(thisbox->red, thisbox->green, thisbox->blue, thisbox->alpha);
+          		for(int ri = 0; ri <= 96; ri++){
+          			float ra = ri * (6.2831853f / 96.0f), rc = cosf(ra), rs = sinf(ra);
+          			glVertex2f(thisbox->x + rc * rro, thisbox->y + rs * rro * rar);
+          			glVertex2f(thisbox->x + rc * rri, thisbox->y + rs * rri * rar);
+          		}
+          		glEnd();
+          		glEnable(GL_CULL_FACE);
+          		if(RTexOn) glEnable(GL_TEXTURE_2D);
+          		return;
+          	}
+
+          """
+          s = once(s, "	if(thisbox->chamferwidth < 0.0f){	//Triangle marker:", ring + "	if(thisbox->chamferwidth < 0.0f){	//Triangle marker:", "GL ring")
           save(p, s, crlf)
           PYEOF
 
