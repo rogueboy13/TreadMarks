@@ -6686,7 +6686,7 @@ jobs:
       - name: Barrel crosshair
         shell: bash
         run: |
-          # Barrel crosshair for fixed-gun (turretless) tanks: a small marker where the barrel's shot would land, drawn beside the normal crosshair. config.cfg: BarrelCrosshair = 1 (default) / 0.
+          # Barrel crosshair for fixed-gun (turretless) tanks: a white ring where the barrel's shot would land, drawn beside the normal crosshair. config.cfg: BarrelCrosshair = 1 (default) / 0.
           python - <<'PYEOF'
           import sys
 
@@ -6719,7 +6719,7 @@ jobs:
 
           p = "src/game/EntityTank.h"
           s, crlf = load(p)
-          s = once(s, "	Chamfered2DBoxObject trimarkedge, trimarkfill;", "	Chamfered2DBoxObject barrelxe, barrelxf;	//Barrel crosshair (fixed-gun tanks).\n	Chamfered2DBoxObject trimarkedge, trimarkfill;", "EntityTank.h")
+          s = once(s, "	Chamfered2DBoxObject trimarkedge, trimarkfill;", "	Chamfered2DBoxObject barrelxe[24], barrelxf[24];	//Barrel crosshair ring (fixed-gun tanks): dark backing and white segments.\n	Chamfered2DBoxObject trimarkedge, trimarkfill;", "EntityTank.h")
           save(p, s, crlf)
 
           p = "src/game/EntityRacetank.cpp"
@@ -6752,12 +6752,16 @@ jobs:
           				float bsx = 0.5f + (bs[0] * biz) / (MAX(1.0f, VW->PolyRend->Cam.viewwidth) * 1.0f);
           				float bsy = 0.5f - (bs[1] * biz) / (MAX(1.0f, VW->PolyRend->Cam.viewheight) * 1.0f);
           				if(bsx > 0.02f && bsx < 0.98f && bsy > 0.02f && bsy < 0.98f){
-          					float bw2 = 0.010f, bh2 = bw2 * (MAX(1.0f, VW->PolyRend->Cam.viewwidth) / MAX(1.0f, VW->PolyRend->Cam.viewheight));
-          					barrelxe.Z = 3.0f; barrelxf.Z = 2.5f;
-          					barrelxe.Configure(bsx - bw2 * 0.7f, bsy - bh2 * 0.7f, bw2 * 1.4f, bh2 * 1.4f, -1.0f, 0.0f, 0.0f, 0.0f, 0.8f);
-          					barrelxf.Configure(bsx - bw2 * 0.5f, bsy - bh2 * 0.5f, bw2, bh2, -1.0f, 1.0f, 0.8f, 0.1f, 0.95f);
-          					VW->PolyRend->AddOrthoObject(&barrelxe);
-          					VW->PolyRend->AddOrthoObject(&barrelxf);
+          					float bar = MAX(1.0f, VW->PolyRend->Cam.viewwidth) / MAX(1.0f, VW->PolyRend->Cam.viewheight);
+          					const float brad = 0.016f, bseg = 0.0042f, bedge = 0.0066f;
+          					for(int bi = 0; bi < 24; bi++){
+          						float ba = bi * (6.2831853f / 24.0f), bcx = bsx + cosf(ba) * brad, bcy = bsy + sinf(ba) * brad * bar;
+          						barrelxe[bi].Z = 3.0f; barrelxf[bi].Z = 2.5f;
+          						barrelxe[bi].Configure(bcx - bedge * 0.5f, bcy - bedge * bar * 0.5f, bedge, bedge * bar, 0.0f, 0.0f, 0.0f, 0.0f, 0.55f);
+          						barrelxf[bi].Configure(bcx - bseg * 0.5f, bcy - bseg * bar * 0.5f, bseg, bseg * bar, 0.0f, 1.0f, 1.0f, 1.0f, 0.95f);
+          					}
+          					for(int bi = 0; bi < 24; bi++) VW->PolyRend->AddOrthoObject(&barrelxe[bi]);
+          					for(int bi = 0; bi < 24; bi++) VW->PolyRend->AddOrthoObject(&barrelxf[bi]);
           				}
           			}
           		}
