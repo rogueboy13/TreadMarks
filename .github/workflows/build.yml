@@ -6139,12 +6139,14 @@ jobs:
           	Vec3 pts[PROP_MAXPTS];	//Contact points on the shape, relative to the centre of mass, body space.
           	float rad;
           	bool frozen, settled;
+          	float restTime;	//How long it has been nearly still.
           public:
           	EntityProp(EntityTypeBase *et, Vec3 Pos = 0, Rot3 Rot = 0, Vec3 Vel = 0, int id = 0, int flags = 0) : EntityMesh(et, Pos, Rot, Vel, id, flags){
           		EntityPropType *TP = (EntityPropType*)TypePtr;
           		CanCollide = true;
           		frozen = TP->type_frozen != 0;
           		settled = false;
+          		restTime = 0.0f;
           		Rot3ToMat3(Rotation, R);
           		ClearVec3(w);
           		float h[3] = {0.5f, 0.5f, 0.5f};
@@ -6336,7 +6338,12 @@ jobs:
           			ScaleVec3(w, ad);
           			float ld = std::max(0.0f, 1.0f - TP->type_lindamp * h);
           			Velocity[0] *= ld; Velocity[2] *= ld;
-          			if(DotVec3(Velocity, Velocity) < 0.0025f && DotVec3(w, w) < 0.01f){ ClearVec3(Velocity); ClearVec3(w); }
+          			//Come to rest only after being slow for a good while. Stopping at the first slow moment held tall props up: a post leaning
+          			//past its tipping point starts very slowly, and was stopped again every step.
+          			if(DotVec3(Velocity, Velocity) < 0.0025f && DotVec3(w, w) < 0.01f){
+          				restTime += h;
+          				if(restTime > 0.5f){ ClearVec3(Velocity); ClearVec3(w); }
+          			}else restTime = 0.0f;
           		}else{
           			float ad = std::max(0.0f, 1.0f - 0.05f * h);
           			ScaleVec3(w, ad);
@@ -6673,6 +6680,89 @@ jobs:
           s, crlf = load(p)
           s = once(s, "		if(!(flags & MESH_BLEND_ADD) && (opac >= 1.0f || (flags & MESH_BLEND_ENVMAP))){\n		//	BlendEnabled(0);", "		if(!thismesh->SoftAlpha && !(flags & MESH_BLEND_ADD) && (opac >= 1.0f || (flags & MESH_BLEND_ENVMAP))){\n		//	BlendEnabled(0);", "blend mode")
           s = once(s, "(thismesh->Texture->flags & BFLAG_TRUEALPHA) && !AlphaTestOn && !(flags & MESH_ENVMAP_MASK)){", "(thismesh->Texture->flags & BFLAG_TRUEALPHA) && !AlphaTestOn && !(flags & MESH_ENVMAP_MASK) && !thismesh->SoftAlpha){", "cutout")
+          save(p, s, crlf)
+          PYEOF
+
+      - name: Barrel crosshair
+        shell: bash
+        run: |
+          # Barrel crosshair for fixed-gun (turretless) tanks: a small marker where the barrel's shot would land, drawn beside the normal crosshair. config.cfg: BarrelCrosshair = 1 (default) / 0.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/Terrain.h"
+          s, crlf = load(p)
+          s = once(s, "extern float g_markerDist;", "extern int g_barrelCross;\t//Barrel crosshair for fixed-gun tanks.\nextern float g_markerDist;", "Terrain.h")
+          save(p, s, crlf)
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "float g_markerDist = 150.0f;", "float g_markerDist = 150.0f;\nint g_barrelCross = 1;", "Terrain.cpp")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n', '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n		if(cfg.FindKey("BarrelCrosshair")) cfg.GetIntVal(&g_barrelCross);\n', "config key")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "	Chamfered2DBoxObject trimarkedge, trimarkfill;", "	Chamfered2DBoxObject barrelxe, barrelxf;	//Barrel crosshair (fixed-gun tanks).\n	Chamfered2DBoxObject trimarkedge, trimarkfill;", "EntityTank.h")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          new = r'''		TMLocalTeam = teamid;
+          		if(g_barrelCross && health > 0.0f && !ghost && turretattached && TP->turretmesh && TP->type_fixedgun && !(activeslot == 1 && weaponslot[1])){	//Where the barrel's shot would land.
+          			Vec3 btv = {0, 0, TP->turretmesh->BndMax[2]}, bv, bp;
+          			if(TP->gunmesh) btv[2] = TP->gunmesh->BndMax[2];
+          			Vec3MulMat3(btv, fixMat, bv); AddVec3(bv, fixMat[3], bp);
+          			NormVec3(bv); if(aimpitch != 0.0f){ float bhl = sqrtf(bv[0] * bv[0] + bv[2] * bv[2]); bv[1] += tanf(aimpitch) * bhl; NormVec3(bv); }
+          			if(CTankGame::Get().AimPointValid){	//Same pitch rule as the shot itself.
+          				Vec3 bdv;
+          				SubVec3(CTankGame::Get().AimPoint, bp, bdv);
+          				float bdl = LengthVec3(bdv);
+          				if(bdl > 6.0f){
+          					ScaleVec3(bdv, 1.0f / bdl);
+          					float bhl = sqrtf(bv[0] * bv[0] + bv[2] * bv[2]), bdh = sqrtf(bdv[0] * bdv[0] + bdv[2] * bdv[2]);
+          					if(bdh > 0.01f){ bv[1] = CLAMP(bdv[1] / bdh, -0.6f, 1.0f) * bhl; NormVec3(bv); }
+          				}
+          			}
+          			float bhit = 400.0f;
+          			for(float bsd = 2.0f; bsd <= 400.0f; bsd += 1.5f){
+          				if(bp[1] + bv[1] * bsd < VW->Map.FGetI(bp[0] + bv[0] * bsd, -(bp[2] + bv[2] * bsd))){ bhit = bsd; break; }
+          			}
+          			if(egod) bhit = egod->RayTank(bp, bv, GID, bhit);
+          			Vec3 bw = {bp[0] + bv[0] * bhit, bp[1] + bv[1] * bhit, bp[2] + bv[2] * bhit}, bs;
+          			Vec3MulMat43(bw, VW->PolyRend->view, bs);
+          			if(bs[2] > 0.1f){
+          				float biz = (VW->PolyRend->Cam.viewplane / bs[2]);
+          				float bsx = 0.5f + (bs[0] * biz) / (MAX(1.0f, VW->PolyRend->Cam.viewwidth) * 1.0f);
+          				float bsy = 0.5f - (bs[1] * biz) / (MAX(1.0f, VW->PolyRend->Cam.viewheight) * 1.0f);
+          				if(bsx > 0.02f && bsx < 0.98f && bsy > 0.02f && bsy < 0.98f){
+          					float bw2 = 0.010f, bh2 = bw2 * (MAX(1.0f, VW->PolyRend->Cam.viewwidth) / MAX(1.0f, VW->PolyRend->Cam.viewheight));
+          					barrelxe.Z = 3.0f; barrelxf.Z = 2.5f;
+          					barrelxe.Configure(bsx - bw2 * 0.7f, bsy - bh2 * 0.7f, bw2 * 1.4f, bh2 * 1.4f, -1.0f, 0.0f, 0.0f, 0.0f, 0.8f);
+          					barrelxf.Configure(bsx - bw2 * 0.5f, bsy - bh2 * 0.5f, bw2, bh2, -1.0f, 1.0f, 0.8f, 0.1f, 0.95f);
+          					VW->PolyRend->AddOrthoObject(&barrelxe);
+          					VW->PolyRend->AddOrthoObject(&barrelxf);
+          				}
+          			}
+          		}
+          '''
+          s = once(s, "		TMLocalTeam = teamid;\n", new, "barrel crosshair")
           save(p, s, crlf)
           PYEOF
 
