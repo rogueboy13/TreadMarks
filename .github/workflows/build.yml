@@ -6006,6 +6006,9 @@ jobs:
           	int nhull;
           	float hull[PROP_MAXPTS][3];	//Hull points, in mesh space.
           	float hullcom[3];	//Hull centre of mass, mesh space.
+          	int ncustom;	//Collider points the map gave (keys hullpoints, hp0, hp1 ...), mesh space; they replace the points picked from the mesh.
+          	float custom[PROP_MAXPTS][3];
+          	bool customhull;
           	int type_frozen;	//Starts without physics (a lamp post stands) until something disturbs it. Default on.
           	float type_bounce, type_friction, type_lindamp, type_angdamp, type_shellpush, type_maxknock, type_tankpush;
           	bool offsetdone;
@@ -6014,6 +6017,8 @@ jobs:
           	EntityPropType(ConfigFile *cfg, const char *c, const char *t) : EntityMeshType(cfg, c, t){
           		type_shape = 0;
           		nhull = 0;
+          		ncustom = 0;
+          		customhull = false;
           		hullcom[0] = hullcom[1] = hullcom[2] = 0.0f;
           		type_frozen = 1;
           		type_bounce = 0.35f;
@@ -6034,6 +6039,18 @@ jobs:
           				else if(CmpLower(shape, "cone")) type_shape = 2;
           				else if(CmpLower(shape, "hull")) type_shape = 3;
           			}
+          			if(cfg->FindKey("hullpoints")){
+          				int np = 0;
+          				cfg->GetIntVal(&np);
+          				for(int k = 0; k < np && k < PROP_MAXPTS; k++){
+          					char key[16];
+          					sprintf(key, "hp%d", k);
+          					if(cfg->FindKey(key)){
+          						cfg->GetFloatVals(&custom[ncustom][0], 3);
+          						ncustom++;
+          					}
+          				}
+          			}
           			if(cfg->FindKey("frozen")) cfg->GetIntVal(&type_frozen);
           			if(cfg->FindKey("bounce")) cfg->GetFloatVal(&type_bounce);
           			if(cfg->FindKey("friction")) cfg->GetFloatVal(&type_friction);
@@ -6051,7 +6068,15 @@ jobs:
           			offsetdone = true;
           			float hy = (mesh->BndMax[1] - mesh->BndMin[1]) * 0.5f;
           			comy = (type_shape == 2) ? -0.5f * hy : 0.0f;
-          			if(type_shape == 3 && mesh->nVertex >= 4 && mesh->Vertex){	//Spread out points on the mesh surface: always the vertex farthest from those already picked.
+          			if(type_shape == 3 && ncustom >= 4){	//Your own collider points.
+          				customhull = true;
+          				nhull = ncustom;
+          				for(int k = 0; k < nhull; k++) for(int i = 0; i < 3; i++) hull[k][i] = custom[k][i] * type_scale;
+          				for(int i = 0; i < 3; i++){
+          					hullcom[i] = 0.0f;
+          					for(int k = 0; k < nhull; k++) hullcom[i] += hull[k][i] / (float)nhull;
+          				}
+          			}else if(type_shape == 3 && mesh->nVertex >= 4 && mesh->Vertex){	//Spread out points on the mesh surface: always the vertex farthest from those already picked.
           				int n0 = mesh->nVertex;
           				std::vector<int> uni;	//Distinct vertices only (strips and texture seams repeat positions).
           				{
@@ -6142,6 +6167,15 @@ jobs:
           			invIb[0] = 1.0f / std::max(0.001f, ix / (float)npts);
           			invIb[1] = 1.0f / std::max(0.001f, iy / (float)npts);
           			invIb[2] = 1.0f / std::max(0.001f, iz / (float)npts);
+          			if(TP->customhull){	//A few hand-placed points say little about the mass: use the box around them, steadier.
+          				float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+          				for(int k = 0; k < npts; k++) for(int i = 0; i < 3; i++){ lo[i] = std::min(lo[i], pts[k][i]); hi[i] = std::max(hi[i], pts[k][i]); }
+          				float e[3];
+          				for(int i = 0; i < 3; i++) e[i] = std::max(0.05f, std::max(fabsf(lo[i]), fabsf(hi[i])));
+          				invIb[0] = 1.0f / std::max(0.001f, (e[1] * e[1] + e[2] * e[2]) / 3.0f);
+          				invIb[1] = 1.0f / std::max(0.001f, (e[0] * e[0] + e[2] * e[2]) / 3.0f);
+          				invIb[2] = 1.0f / std::max(0.001f, (e[0] * e[0] + e[1] * e[1]) / 3.0f);
+          			}
           		}else if(TP->type_shape == 0 || TP->type_shape == 3){
           			for(int k = 0; k < 8; k++){
           				pts[npts][0] = (k & 1) ? h[0] : -h[0];
@@ -6593,6 +6627,52 @@ jobs:
           		meshobj.UVScaleU = su;  meshobj.UVScaleV = sv;  meshobj.UVOffsetU = ou;  meshobj.UVOffsetV = ov;  meshobj.TileUV = true;
           	}
           """, "think")
+          save(p, s, crlf)
+          PYEOF
+
+      - name: Real alpha blending
+        shell: bash
+        run: |
+          # Real alpha blending. An entity with  alphablend = 1  draws its mesh in the see-through pass (after the solid objects, no depth writes,
+          # sorted far to near) with the texture's own alpha, instead of cutting texels under 50% alpha out. Needs the alpha texture step (32-bit BMP with alpha).
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/Poly.h"
+          s, crlf = load(p)
+          s = once(s, "	bool TileUV;	//Draw with GL_REPEAT on both axes (scrolling).\n", "	bool TileUV;	//Draw with GL_REPEAT on both axes (scrolling).\n	bool SoftAlpha;	//Blend the texture's own alpha (drawn in the see-through pass) instead of cutting it out.\n", "SoftAlpha member")
+          s = once(s, "UVScaleV(1), TileUV(false), Darken(0) { };", "UVScaleV(1), TileUV(false), SoftAlpha(false), Darken(0) { };", "MeshObject ctor")
+          s = once(s, "	bool Transparent(){\n		if(!(Flags & MESH_BLEND_ADD) && (Opacity >= 1.0f || (Flags & MESH_BLEND_ENVMAP))) return false;", "	bool Transparent(){\n		if(SoftAlpha) return true;\n		if(!(Flags & MESH_BLEND_ADD) && (Opacity >= 1.0f || (Flags & MESH_BLEND_ENVMAP))) return false;", "Transparent")
+          save(p, s, crlf)
+
+          p = "src/game/EntityBase.h"
+          s, crlf = load(p)
+          s = once(s, "	int type_directmatrix;	//Means rotation is ignored, and matrix in meshobj is used directly.\n", "	int type_directmatrix;	//Means rotation is ignored, and matrix in meshobj is used directly.\n	bool type_alphablend;	//Blend the texture's alpha channel (key alphablend).\n", "type member")
+          save(p, s, crlf)
+
+          p = "src/game/EntityBase.cpp"
+          s, crlf = load(p)
+          s = once(s, "	type_directmatrix = 0;\n", "	type_directmatrix = 0;\n	type_alphablend = false;\n", "type init")
+          s = once(s, "		if(cfg->FindKey(\"directmatrix\")) cfg->GetIntVal(&type_directmatrix);\n", "		if(cfg->FindKey(\"directmatrix\")) cfg->GetIntVal(&type_directmatrix);\n		if(cfg->FindKey(\"alphablend\")) cfg->GetBoolVal(&type_alphablend);\n", "type key")
+          s = once(s, "		if( (fade < 1.0f || (TP->type_rendflags & MESH_BLEND_ADD)) && !(TP->type_rendflags & MESH_BLEND_ENVMAP))\n			VW->PolyRend->AddTransObject(&meshobj);", "		meshobj.SoftAlpha = TP->type_alphablend;\n		if( (fade < 1.0f || meshobj.SoftAlpha || (TP->type_rendflags & MESH_BLEND_ADD)) && !(TP->type_rendflags & MESH_BLEND_ENVMAP))\n			VW->PolyRend->AddTransObject(&meshobj);", "route")
+          save(p, s, crlf)
+
+          p = "src/game/GL/GLPolyRender.cpp"
+          s, crlf = load(p)
+          s = once(s, "		if(!(flags & MESH_BLEND_ADD) && (opac >= 1.0f || (flags & MESH_BLEND_ENVMAP))){\n		//	BlendEnabled(0);", "		if(!thismesh->SoftAlpha && !(flags & MESH_BLEND_ADD) && (opac >= 1.0f || (flags & MESH_BLEND_ENVMAP))){\n		//	BlendEnabled(0);", "blend mode")
+          s = once(s, "(thismesh->Texture->flags & BFLAG_TRUEALPHA) && !AlphaTestOn && !(flags & MESH_ENVMAP_MASK)){", "(thismesh->Texture->flags & BFLAG_TRUEALPHA) && !AlphaTestOn && !(flags & MESH_ENVMAP_MASK) && !thismesh->SoftAlpha){", "cutout")
           save(p, s, crlf)
           PYEOF
 
