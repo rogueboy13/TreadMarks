@@ -7557,9 +7557,10 @@ jobs:
           	std::vector<float> gs;
           	int curStamp;
           	std::vector<int> badcell, badtill;
-          	TMNavGrid(){ w = h = 0; epoch = -1; lastNow = 0; cs = 3.0f; sig = 0.0f; curStamp = 0; }
+          	TMNavGrid(){ w = h = 0; epoch = -1; lastNow = 0; cs = 3.0f; sig = 0.0f; curStamp = 0; active = false; sOwner = -1; resOwner = -1; resStatus = 3; sExp = sMax = 0; }
           	static float Ground(float x, float z){ return TMNAV_GROUND(x, z); }
           	void Refresh(int now){
+          		if(now == lastNow && w > 0) return;
           		float c = std::max(2.0f, std::min(8.0f, g_botNavCell));
           		int mw = TMNAV_MAPW(), mh = TMNAV_MAPH();
           		int nw = (int)(mw / c), nh = (int)(mh / c);
@@ -7570,10 +7571,10 @@ jobs:
           			size_t n = (size_t)w * h;
           			st.assign(n, 0); slp.assign(n, 0); ek.assign(n, 0); eb.assign(n, 0);
           			stamp.assign(n, 0); parent.assign(n, -1); gs.assign(n, 0.0f); curStamp = 0;
-          			reset = true;
+          			reset = true; Abort();
           		}
           		if(now < lastNow) reset = true;	//A new match restarts the clock.
-          		int ep = now / 6000;
+          		int ep = now / 12000;
           		if(ep != epoch || reset){	//Buildings fall and walls come down: look at the ground again now and then.
           			std::fill(st.begin(), st.end(), 0); std::fill(ek.begin(), ek.end(), 0); std::fill(eb.begin(), eb.end(), 0);
           			epoch = ep;
@@ -7678,36 +7679,57 @@ jobs:
           		for(size_t i = 0; i < badcell.size(); i++) if(badcell[i] == id && badtill[i] > lastNow) return 60.0f;
           		return 0.0f;
           	}
-          	//Path from a to b as world x, z pairs (the last one is b itself when its cell is free). False when there is none within maxExp cells.
-          	bool Find(const float *a, const float *b, std::vector<float> &out, int maxExp){
-          		out.clear();
+          	//Path search in slices, so a hundred bots asking at once do not stall a frame: one search runs at a time, Pump() works on it a few thousand cells per frame.
+          	typedef std::pair<float, int> QE;
+          	std::priority_queue<QE, std::vector<QE>, std::greater<QE> > open;
+          	bool active; int sOwner, sStart, sGoal, sGx, sGy, sExp, sMax; bool sExact; float sBx, sBz;
+          	int resOwner, resStatus; std::vector<float> resPath;
+          	void Abort(){ active = false; while(!open.empty()) open.pop(); }
+          	bool SearchBegin(int owner, const float *a, const float *b, int maxExp){
+          		if(active && sOwner != owner) return false;	//Busy with another bot: ask again shortly.
+          		Abort();
+          		resOwner = owner; resStatus = 2; resPath.clear();
           		int sx = (int)floorf(a[0] / cs), sy = (int)floorf(-a[2] / cs), gx = (int)floorf(b[0] / cs), gy = (int)floorf(-b[2] / cs);
-          		if(!Inside(sx, sy) || !Inside(gx, gy)) return false;
+          		if(!Inside(sx, sy) || !Inside(gx, gy)) return true;
           		int s2x, s2y, g2x, g2y;
-          		if(!NearestFree(sx, sy, 3, &s2x, &s2y)) return false;
-          		if(!NearestFree(gx, gy, 6, &g2x, &g2y)) return false;
-          		bool exact = (g2x == gx && g2y == gy);
-          		int start = s2y * w + s2x, goal = g2y * w + g2x;
-          		if(start == goal){ out.push_back(b[0]); out.push_back(b[2]); return true; }
-          		static const int dx[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dy[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+          		if(!NearestFree(sx, sy, 3, &s2x, &s2y)) return true;
+          		if(!NearestFree(gx, gy, 6, &g2x, &g2y)) return true;
+          		sExact = (g2x == gx && g2y == gy);
+          		sStart = s2y * w + s2x; sGoal = g2y * w + g2x; sGx = g2x; sGy = g2y; sBx = b[0]; sBz = b[2];
+          		if(sStart == sGoal){ resStatus = 1; resPath.push_back(b[0]); resPath.push_back(b[2]); return true; }
           		curStamp++;
-          		typedef std::pair<float, int> QE;
-          		std::priority_queue<QE, std::vector<QE>, std::greater<QE> > open;
-          		stamp[start] = curStamp; gs[start] = 0.0f; parent[start] = -1;
-          		open.push(QE(0.0f, start));
-          		int exp = 0;
-          		bool found = false;
-          		while(!open.empty()){
+          		stamp[sStart] = curStamp; gs[sStart] = 0.0f; parent[sStart] = -1;
+          		open.push(QE(0.0f, sStart));
+          		active = true; sOwner = owner; sExp = 0; sMax = maxExp; resStatus = 0;
+          		return true;
+          	}
+          	void Pump(int budget){
+          		if(!active) return;
+          		static const int dx[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dy[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+          		int done = 0;
+          		while(!open.empty() && done < budget){
           			QE top = open.top(); open.pop();
           			int c = top.second;
           			if(stamp[c] != curStamp) continue;
           			float g = gs[c];
           			int cx = c % w, cy = c / w;
-          			float hh = (float)(abs(cx - g2x) + abs(cy - g2y));
-          			float hd = (float)std::min(abs(cx - g2x), abs(cy - g2y));
+          			float hh = (float)(abs(cx - sGx) + abs(cy - sGy));
+          			float hd = (float)std::min(abs(cx - sGx), abs(cy - sGy));
           			if(top.first > g + (hh - 0.586f * hd) * cs + 0.01f) continue;	//An older queue entry for a cell that got cheaper.
-          			if(c == goal){ found = true; break; }
-          			if(++exp > maxExp) break;
+          			if(c == sGoal){
+          				resPath.clear();
+          				std::vector<int> rev;
+          				for(int q = sGoal; q != -1 && q != sStart; q = parent[q]) rev.push_back(q);
+          				for(int i = (int)rev.size() - 1; i >= 0; i--){
+          					float p[3];
+          					Centre(rev[i] % w, rev[i] / w, p);
+          					resPath.push_back(p[0]); resPath.push_back(p[2]);
+          				}
+          				if(sExact && !resPath.empty()){ resPath[resPath.size() - 2] = sBx; resPath[resPath.size() - 1] = sBz; }
+          				resStatus = 1; Abort(); return;
+          			}
+          			done++;
+          			if(++sExp > sMax){ resStatus = 2; Abort(); return; }
           			for(int k = 0; k < 8; k++){
           				int nx = cx + dx[k], ny = cy + dy[k];
           				if(Blocked(nx, ny)) continue;
@@ -7721,21 +7743,29 @@ jobs:
           				float ng = g + cost;
           				if(stamp[n] == curStamp && gs[n] <= ng) continue;
           				stamp[n] = curStamp; gs[n] = ng; parent[n] = c;
-          				float ddx = (float)abs(nx - g2x), ddy = (float)abs(ny - g2y);
-          				float hv = (ddx + ddy - 0.586f * std::min(ddx, ddy)) * cs;
-          				open.push(QE(ng + hv, n));
+          				float ddx = (float)abs(nx - sGx), ddy = (float)abs(ny - sGy);
+          				open.push(QE(ng + (ddx + ddy - 0.586f * std::min(ddx, ddy)) * cs, n));
           			}
           		}
-          		if(!found) return false;
-          		std::vector<int> rev;
-          		for(int c = goal; c != -1 && c != start; c = parent[c]) rev.push_back(c);
-          		for(int i = (int)rev.size() - 1; i >= 0; i--){
-          			float p[3];
-          			Centre(rev[i] % w, rev[i] / w, p);
-          			out.push_back(p[0]); out.push_back(p[2]);
+          		if(open.empty()){ resStatus = 2; Abort(); }
+          	}
+          	//0 = still searching, 1 = found (out filled), 2 = no way, 3 = nothing pending for this owner.
+          	int TakeResult(int owner, std::vector<float> &out){
+          		if(active && sOwner == owner) return 0;
+          		if(resOwner == owner && (resStatus == 1 || resStatus == 2)){
+          			int r = resStatus; resStatus = 3; resOwner = -1;
+          			if(r == 1) out.swap(resPath);
+          			return r;
           		}
-          		if(exact && !out.empty()){ out[out.size() - 2] = b[0]; out[out.size() - 1] = b[2]; }
-          		return true;
+          		return 3;
+          	}
+          	void Cancel(int owner){ if(active && sOwner == owner) Abort(); if(resOwner == owner) resOwner = -1; }
+          	bool Find(const float *a, const float *b, std::vector<float> &out, int maxExp){	//All at once (for tests).
+          		out.clear();
+          		Abort();
+          		if(!SearchBegin(-5, a, b, maxExp)) return false;
+          		Pump(1 << 30);
+          		return TakeResult(-5, out) == 1;
           	}
           	//A free place at random, between lo and hi units from a.
           	bool RandomGoal(const float *a, float lo, float hi, float *out){
@@ -7772,46 +7802,57 @@ jobs:
           p = "src/game/TankAI.h"
           s, crlf = load(p)
           s = once(s, '#include "Vector.h"\n', '#include <vector>\n#include "Vector.h"\n', "ai include")
-          s = once(s, "	Vec3			stallPos;\n", "	Vec3			stallPos;\n	//Pathfinding (see TMNav.h): the planned way round obstacles, and the roaming goal.\n	std::vector<float> navPts;\n	int				navIdx, navTimer, navFailTimer, navForceTimer, roamTimer, roamCool;\n	float			navGoal[3], roamGoal[3];\n	bool			roamHas;\n	bool NavSteer(const float *goal, int maxExp);\n	void RoamDrive();\n	void NavStuck();\n", "ai members")
+          s = once(s, "	Vec3			stallPos;\n", "	Vec3			stallPos;\n	//Pathfinding (see TMNav.h): the planned way round obstacles, and the roaming goal.\n	std::vector<float> navPts;\n	int				navIdx, navTimer, navFailTimer, navForceTimer, roamTimer, roamCool;\n	float			navGoal[3], roamGoal[3];\n	bool			roamHas, navWait, navApplied;\n	int				navThink;\n	float			navT[3], navT2[3], navPend[3];\n	bool NavSteer(const float *goal, int maxExp);\n	void RoamDrive();\n	void NavStuck();\n", "ai members")
           save(p, s, crlf)
 
           p = "src/game/TankAI.cpp"
           s, crlf = load(p)
           s = once(s, '#include "EntityTank.h"\n', '#include "EntityTank.h"\n#define TMNAV_GROUND(x, z) (CTankGame::Get().GetVW()->Map.FGetI((x), -(z)))\n#define TMNAV_MAPW() (CTankGame::Get().GetVW()->Map.Width())\n#define TMNAV_MAPH() (CTankGame::Get().GetVW()->Map.Height())\n#include "TMNav.h"\nstatic TMNavGrid g_nav;\n', "nav include")
-          s = once(s, "	roleTimer = 0; roleCached = false;\n", "	roleTimer = 0; roleCached = false;\n	navIdx = 0; navTimer = navFailTimer = navForceTimer = roamTimer = roamCool = 0; roamHas = false;\n	navGoal[0] = navGoal[1] = navGoal[2] = 0.0f; roamGoal[0] = roamGoal[1] = roamGoal[2] = 0.0f;\n", "ai ctor")
-          s = once(s, "		backoffTimer = std::max(0, backoffTimer - ms);\n", "		backoffTimer = std::max(0, backoffTimer - ms);\n		navTimer -= ms; roamTimer -= ms; navFailTimer = std::max(0, navFailTimer - ms); navForceTimer = std::max(0, navForceTimer - ms); roamCool = std::max(0, roamCool - ms);\n", "ai timers")
+          s = once(s, "	roleTimer = 0; roleCached = false;\n", "	roleTimer = 0; roleCached = false;\n	navIdx = 0; navTimer = navFailTimer = navForceTimer = roamTimer = roamCool = 0; roamHas = false; navWait = navApplied = false; navThink = 0;\n	navT[0] = navT[1] = navT[2] = navT2[0] = navT2[1] = navT2[2] = navPend[0] = navPend[1] = navPend[2] = 0.0f;\n	navGoal[0] = navGoal[1] = navGoal[2] = 0.0f; roamGoal[0] = roamGoal[1] = roamGoal[2] = 0.0f;\n", "ai ctor")
+          s = once(s, "	iAccumThinkInterval += msSinceLastThink;\n", "	iAccumThinkInterval += msSinceLastThink;\n	{	//Path searches run a slice per frame (shared by all bots).\n		static int pumpNow = -1;\n		int pn = (int)CTankGame::Get().GetVW()->Time();\n		if(pn != pumpNow){ pumpNow = pn; g_nav.Refresh(pn); g_nav.Pump(2000); }\n	}\n", "ai pump")
+          s = once(s, "		backoffTimer = std::max(0, backoffTimer - ms);\n", "		backoffTimer = std::max(0, backoffTimer - ms);\n		navTimer -= ms; navThink -= ms; roamTimer -= ms; navFailTimer = std::max(0, navFailTimer - ms); navForceTimer = std::max(0, navForceTimer - ms); roamCool = std::max(0, roamCool - ms);\n", "ai timers")
           s = once(s, "			stallAge = 30000;\n", "			stallAge = 30000;\n			NavStuck();\n", "ai stuck")
           NAV = r'''//Pathfinding.  When the straight way to the goal is blocked (a wall, deep water, a cliff) the bot follows an A* path over the navigation grid and
           //cuts corners wherever the straight line is clear. Returns true when it steered the bot (ai_moveto set), false to drive as before.
           bool CTankAI::NavSteer(const float *goal, int maxExp)
           {
           	if(!g_botPathfind) return false;
+          	if(navThink > 0){	//Between looks the bot keeps driving at the spot it picked last time.
+          		if(!navApplied) return false;
+          		ThisTank->ai_moveto[0] = navT[0]; ThisTank->ai_moveto[1] = ThisTank->Position[1]; ThisTank->ai_moveto[2] = navT[2];
+          		ThisTank->ai_moveto2[0] = navT2[0]; ThisTank->ai_moveto2[1] = ThisTank->Position[1]; ThisTank->ai_moveto2[2] = navT2[2];
+          		ThisTank->ai_movespeed = 0;
+          		BackUpOK = false;
+          		return true;
+          	}
+          	navThink = 120 + (ThisTank->GID % 7) * 20;	//About 7 looks a second, spread over the bots.
+          	navApplied = false;
           	VoxelWorld *vw = CTankGame::Get().GetVW();
           	int now = (int)vw->Time();
           	g_nav.Refresh(now);
           	float pos[3] = {ThisTank->Position[0], 0.0f, ThisTank->Position[2]}, gl[3] = {goal[0], 0.0f, goal[2]};
-          	if(navForceTimer <= 0 && g_nav.LineClear(pos, gl)){ navPts.clear(); return false; }
+          	int me = (int)ThisTank->GID;
+          	if(navWait){	//A search was asked for earlier: has it finished?
+          		std::vector<float> np;
+          		int r = g_nav.TakeResult(me, np);
+          		if(r == 1){ navPts.swap(np); navIdx = 0; navTimer = 6000; navGoal[0] = navPend[0]; navGoal[1] = 0.0f; navGoal[2] = navPend[2]; navWait = false; }
+          		else if(r == 2){ navPts.clear(); navFailTimer = 4000; navWait = false; }
+          		else if(r == 3) navWait = false;
+          	}
+          	if(navForceTimer <= 0 && g_nav.LineClear(pos, gl)){ navPts.clear(); if(navWait){ g_nav.Cancel(me); navWait = false; } return false; }
           	if(navFailTimer > 0 && navPts.empty()) return false;
           	float gdx = gl[0] - navGoal[0], gdz = gl[2] - navGoal[2];
-          	if(navPts.empty() || navTimer <= 0 || (gdx * gdx + gdz * gdz > 100.0f && navTimer < 1800)){
-          		static int planAt = -1;	//One search per millisecond tick at most, so a crowd of bots does not all plan in one frame.
-          		if(planAt == now){
-          			if(navPts.empty()) return false;
-          		}else{
-          			planAt = now;
-          			std::vector<float> np;
-          			if(g_nav.Find(pos, gl, np, maxExp)){ navPts.swap(np); navIdx = 0; navTimer = 2500; navGoal[0] = gl[0]; navGoal[1] = 0.0f; navGoal[2] = gl[2]; }
-          			else{ navPts.clear(); navFailTimer = 4000; return false; }
-          		}
+          	if(!navWait && (navPts.empty() || navTimer <= 0 || gdx * gdx + gdz * gdz > 900.0f)){
+          		if(g_nav.SearchBegin(me, pos, gl, maxExp)){ navWait = true; navPend[0] = gl[0]; navPend[1] = 0.0f; navPend[2] = gl[2]; navTimer = std::max(navTimer, 1500); }
           	}
           	int n = (int)navPts.size() / 2;
-          	if(n <= 0) return false;
+          	if(n <= 0) return false;	//Still waiting for a path: drive as before.
           	while(navIdx < n - 1){
           		float dx = navPts[navIdx * 2] - pos[0], dz = navPts[navIdx * 2 + 1] - pos[2];
           		if(dx * dx + dz * dz < 16.0f) navIdx++; else break;
           	}
           	int best = navIdx;
-          	for(int i = navIdx + 1; i < n && i <= navIdx + 14; i++){
+          	for(int i = navIdx + 1; i < n && i <= navIdx + 10; i++){
           		float q[3] = {navPts[i * 2], 0.0f, navPts[i * 2 + 1]};
           		float dx = q[0] - pos[0], dz = q[2] - pos[2];
           		if(dx * dx + dz * dz > 2025.0f) break;
@@ -7819,8 +7860,11 @@ jobs:
           	}
           	navIdx = best;
           	int nx = std::min(n - 1, best + 1);
-          	ThisTank->ai_moveto[0] = navPts[best * 2]; ThisTank->ai_moveto[1] = ThisTank->Position[1]; ThisTank->ai_moveto[2] = navPts[best * 2 + 1];
-          	ThisTank->ai_moveto2[0] = navPts[nx * 2]; ThisTank->ai_moveto2[1] = ThisTank->Position[1]; ThisTank->ai_moveto2[2] = navPts[nx * 2 + 1];
+          	navT[0] = navPts[best * 2]; navT[2] = navPts[best * 2 + 1];
+          	navT2[0] = navPts[nx * 2]; navT2[2] = navPts[nx * 2 + 1];
+          	navApplied = true;
+          	ThisTank->ai_moveto[0] = navT[0]; ThisTank->ai_moveto[1] = ThisTank->Position[1]; ThisTank->ai_moveto[2] = navT[2];
+          	ThisTank->ai_moveto2[0] = navT2[0]; ThisTank->ai_moveto2[1] = ThisTank->Position[1]; ThisTank->ai_moveto2[2] = navT2[2];
           	ThisTank->ai_movespeed = 0;
           	BackUpOK = false;
           	return true;
@@ -7860,7 +7904,7 @@ jobs:
           	float hd = ThisTank->Rotation[1];
           	g_nav.MarkBad(ThisTank->Position[0], ThisTank->Position[2], now);
           	g_nav.MarkBad(ThisTank->Position[0] + sinf(hd) * g_nav.cs * 1.2f, ThisTank->Position[2] + cosf(hd) * g_nav.cs * 1.2f, now);
-          	navForceTimer = 5000; navPts.clear(); navTimer = 0;
+          	navForceTimer = 5000; navPts.clear(); navTimer = 0; navThink = 0; navApplied = false; g_nav.Cancel((int)ThisTank->GID); navWait = false;
           }
 
           void CTankAI::UpdateDestination(EntityTankGod *egod)
