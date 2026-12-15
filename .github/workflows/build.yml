@@ -7512,6 +7512,371 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Bot pathfinding and wreck bounce
+        shell: bash
+        run: |
+          # Bot pathfinding: a drivability grid (height map, wall cells, triangle walls, water, steep ground), A* when the straight way to the target is blocked, random roaming when there is nothing to chase, stuck spots remembered; blown-off tank parts bounce off triangle walls.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          HDR = r'''#ifndef TMNAV_H
+          #define TMNAV_H
+          //Bot navigation: a drivability grid made from the height map, the wall cells and the triangle walls, A* over it, and a few helpers.
+          //The including file defines TMNAV_GROUND(x, z) (ground height at world x, z), TMNAV_MAPW() and TMNAV_MAPH() (height map size) first.
+          #include <vector>
+          #include <queue>
+          #include <algorithm>
+          #include <cmath>
+          #include <cstdlib>
+          extern int g_botPathfind, g_botRoam;
+          extern float g_botNavCell;
+          float FloorQuery(float x, float z, float yref);
+          bool WallCellNear(float x, float z, float y, float m);
+          bool WallActive();
+          bool WallBlockSegment(const float *a, const float *b, float margin);
+          class TMNavGrid{
+          public:
+          	int w, h, epoch, lastNow;
+          	float cs, sig;
+          	std::vector<unsigned char> st;	//Per cell: 1 = worked out, 2 = blocked.
+          	std::vector<unsigned char> slp;	//Steepest slope in the cell, 0..255 (x40).
+          	std::vector<unsigned char> ek, eb;	//Per cell and direction: edge worked out / blocked.
+          	std::vector<int> stamp, parent;
+          	std::vector<float> gs;
+          	int curStamp;
+          	std::vector<int> badcell, badtill;
+          	TMNavGrid(){ w = h = 0; epoch = -1; lastNow = 0; cs = 3.0f; sig = 0.0f; curStamp = 0; }
+          	static float Ground(float x, float z){ return TMNAV_GROUND(x, z); }
+          	void Refresh(int now){
+          		float c = std::max(2.0f, std::min(8.0f, g_botNavCell));
+          		int mw = TMNAV_MAPW(), mh = TMNAV_MAPH();
+          		int nw = (int)(mw / c), nh = (int)(mh / c);
+          		float s = Ground(mw * 0.31f, -mh * 0.27f) + Ground(mw * 0.63f, -mh * 0.71f) * 2.0f + Ground(mw * 0.87f, -mh * 0.13f) * 3.0f;
+          		bool reset = false;
+          		if(nw != w || nh != h || c != cs || fabsf(s - sig) > 0.01f){
+          			w = nw; h = nh; cs = c; sig = s;
+          			size_t n = (size_t)w * h;
+          			st.assign(n, 0); slp.assign(n, 0); ek.assign(n, 0); eb.assign(n, 0);
+          			stamp.assign(n, 0); parent.assign(n, -1); gs.assign(n, 0.0f); curStamp = 0;
+          			reset = true;
+          		}
+          		if(now < lastNow) reset = true;	//A new match restarts the clock.
+          		int ep = now / 6000;
+          		if(ep != epoch || reset){	//Buildings fall and walls come down: look at the ground again now and then.
+          			std::fill(st.begin(), st.end(), 0); std::fill(ek.begin(), ek.end(), 0); std::fill(eb.begin(), eb.end(), 0);
+          			epoch = ep;
+          			if(reset){ badcell.clear(); badtill.clear(); }
+          		}
+          		lastNow = now;
+          	}
+          	bool Inside(int cx, int cy) const { return cx >= 0 && cy >= 0 && cx < w && cy < h; }
+          	void Compute(int cx, int cy){
+          		size_t id = (size_t)cy * w + cx;
+          		const int N = 4;
+          		float hs[N][N], x0 = cx * cs, y0 = cy * cs, step = cs / (N - 1);
+          		bool blocked = false;
+          		float lo = 1e9f, mx = 0.0f;
+          		for(int j = 0; j < N; j++) for(int i = 0; i < N; i++){
+          			hs[j][i] = Ground(x0 + i * step, -(y0 + j * step));
+          			if(hs[j][i] < lo) lo = hs[j][i];
+          		}
+          		for(int j = 0; j < N; j++) for(int i = 0; i < N; i++){
+          			if(i + 1 < N) mx = std::max(mx, fabsf(hs[j][i + 1] - hs[j][i]) / step);
+          			if(j + 1 < N) mx = std::max(mx, fabsf(hs[j + 1][i] - hs[j][i]) / step);
+          			if(WallCellNear(x0 + i * step, -(y0 + j * step), hs[j][i] + 0.5f, 1.0f)) blocked = true;
+          		}
+          		if(!blocked){
+          			float cx2 = x0 + cs * 0.5f, cz2 = -(y0 + cs * 0.5f);
+          			float fl = FloorQuery(cx2, cz2, std::max(hs[1][1], 2.0f) + 8.0f);
+          			bool floor = fl > -1e8f && fl > hs[1][1] + 0.3f;
+          			if(!floor){
+          				if(lo < 2.0f - 3.0f) blocked = true;	//Deep water.
+          				else if(mx > 2.3f) blocked = true;	//Too steep, or a thin wall.
+          			}
+          		}
+          		st[id] = (unsigned char)(1 | (blocked ? 2 : 0));
+          		slp[id] = (unsigned char)std::min(255.0f, mx * 40.0f);
+          	}
+          	bool Blocked(int cx, int cy){
+          		if(!Inside(cx, cy)) return true;
+          		size_t id = (size_t)cy * w + cx;
+          		if(!(st[id] & 1)) Compute(cx, cy);
+          		return (st[id] & 2) != 0;
+          	}
+          	void Centre(int cx, int cy, float *p){ p[0] = (cx + 0.5f) * cs; p[1] = 0.0f; p[2] = -((cy + 0.5f) * cs); }
+          	bool EdgeOK(int cx, int cy, int k){
+          		static const int dx[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dy[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+          		size_t id = (size_t)cy * w + cx;
+          		if(ek[id] & (1 << k)) return !(eb[id] & (1 << k));
+          		float a[3], b[3];
+          		Centre(cx, cy, a); Centre(cx + dx[k], cy + dy[k], b);
+          		float ga = Ground(a[0], a[2]), gb = Ground(b[0], b[2]);
+          		bool bl = false;
+          		if(fabsf(gb - ga) / (cs * ((k < 4) ? 1.0f : 1.414f)) > 2.5f) bl = true;
+          		if(!bl && WallActive()){
+          			a[1] = ga + 0.8f; b[1] = gb + 0.8f;
+          			bl = WallBlockSegment(a, b, 1.4f);
+          		}
+          		ek[id] |= (unsigned char)(1 << k);
+          		if(bl) eb[id] |= (unsigned char)(1 << k);
+          		return !bl;
+          	}
+          	bool PointBlocked(float x, float z){
+          		int cx = (int)floorf(x / cs), cy = (int)floorf(-z / cs);
+          		return Blocked(cx, cy);
+          	}
+          	//Is the straight way from a to b free (three lines side by side, the width of a tank)?
+          	bool LineClear(const float *a, const float *b){
+          		float dx = b[0] - a[0], dz = b[2] - a[2];
+          		float len = sqrtf(dx * dx + dz * dz);
+          		if(len < 0.01f) return true;
+          		float ux = dx / len, uz = dz / len;
+          		int n = (int)(len / (cs * 0.5f)) + 1;
+          		for(int s = 0; s <= n; s++){
+          			float t = len * (float)s / (float)n;
+          			for(int k = -1; k <= 1; k++){
+          				float px = a[0] + ux * t + uz * 1.2f * k, pz = a[2] + uz * t - ux * 1.2f * k;
+          				if(PointBlocked(px, pz)) return false;
+          			}
+          		}
+          		if(WallActive()){
+          			float A[3] = {a[0], Ground(a[0], a[2]) + 0.8f, a[2]}, B[3] = {b[0], Ground(b[0], b[2]) + 0.8f, b[2]};
+          			if(WallBlockSegment(A, B, 1.4f)) return false;
+          		}
+          		return true;
+          	}
+          	bool NearestFree(int cx, int cy, int maxr, int *ox, int *oy){
+          		for(int r = 0; r <= maxr; r++){
+          			for(int j = -r; j <= r; j++) for(int i = -r; i <= r; i++){
+          				if(std::max(abs(i), abs(j)) != r) continue;
+          				if(!Blocked(cx + i, cy + j)){ *ox = cx + i; *oy = cy + j; return true; }
+          			}
+          		}
+          		return false;
+          	}
+          	void MarkBad(float x, float z, int now){	//A tank got stuck here although the grid said it was free (a prop, a wreck, a corner): steer round it for a while.
+          		int cx = (int)floorf(x / cs), cy = (int)floorf(-z / cs);
+          		if(!Inside(cx, cy)) return;
+          		int id = cy * w + cx;
+          		for(size_t i = 0; i < badcell.size(); i++) if(badcell[i] == id){ badtill[i] = now + 25000; return; }
+          		if(badcell.size() >= 24){ badcell.erase(badcell.begin()); badtill.erase(badtill.begin()); }
+          		badcell.push_back(id); badtill.push_back(now + 25000);
+          	}
+          	float BadCost(int id){
+          		for(size_t i = 0; i < badcell.size(); i++) if(badcell[i] == id && badtill[i] > lastNow) return 60.0f;
+          		return 0.0f;
+          	}
+          	//Path from a to b as world x, z pairs (the last one is b itself when its cell is free). False when there is none within maxExp cells.
+          	bool Find(const float *a, const float *b, std::vector<float> &out, int maxExp){
+          		out.clear();
+          		int sx = (int)floorf(a[0] / cs), sy = (int)floorf(-a[2] / cs), gx = (int)floorf(b[0] / cs), gy = (int)floorf(-b[2] / cs);
+          		if(!Inside(sx, sy) || !Inside(gx, gy)) return false;
+          		int s2x, s2y, g2x, g2y;
+          		if(!NearestFree(sx, sy, 3, &s2x, &s2y)) return false;
+          		if(!NearestFree(gx, gy, 6, &g2x, &g2y)) return false;
+          		bool exact = (g2x == gx && g2y == gy);
+          		int start = s2y * w + s2x, goal = g2y * w + g2x;
+          		if(start == goal){ out.push_back(b[0]); out.push_back(b[2]); return true; }
+          		static const int dx[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dy[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+          		curStamp++;
+          		typedef std::pair<float, int> QE;
+          		std::priority_queue<QE, std::vector<QE>, std::greater<QE> > open;
+          		stamp[start] = curStamp; gs[start] = 0.0f; parent[start] = -1;
+          		open.push(QE(0.0f, start));
+          		int exp = 0;
+          		bool found = false;
+          		while(!open.empty()){
+          			QE top = open.top(); open.pop();
+          			int c = top.second;
+          			if(stamp[c] != curStamp) continue;
+          			float g = gs[c];
+          			int cx = c % w, cy = c / w;
+          			float hh = (float)(abs(cx - g2x) + abs(cy - g2y));
+          			float hd = (float)std::min(abs(cx - g2x), abs(cy - g2y));
+          			if(top.first > g + (hh - 0.586f * hd) * cs + 0.01f) continue;	//An older queue entry for a cell that got cheaper.
+          			if(c == goal){ found = true; break; }
+          			if(++exp > maxExp) break;
+          			for(int k = 0; k < 8; k++){
+          				int nx = cx + dx[k], ny = cy + dy[k];
+          				if(Blocked(nx, ny)) continue;
+          				if(k >= 4 && (Blocked(cx + dx[k], cy) || Blocked(cx, cy + dy[k]))) continue;	//No cutting round corners.
+          				if(!EdgeOK(cx, cy, k)) continue;
+          				int n = ny * w + nx;
+          				float step = cs * (k < 4 ? 1.0f : 1.414f);
+          				float cost = step * (1.0f + slp[n] / 40.0f * 0.6f);
+          				if(Blocked(nx + 1, ny) || Blocked(nx - 1, ny) || Blocked(nx, ny + 1) || Blocked(nx, ny - 1)) cost *= 1.6f;	//Keep off the walls where there is room.
+          				cost += BadCost(n);
+          				float ng = g + cost;
+          				if(stamp[n] == curStamp && gs[n] <= ng) continue;
+          				stamp[n] = curStamp; gs[n] = ng; parent[n] = c;
+          				float ddx = (float)abs(nx - g2x), ddy = (float)abs(ny - g2y);
+          				float hv = (ddx + ddy - 0.586f * std::min(ddx, ddy)) * cs;
+          				open.push(QE(ng + hv, n));
+          			}
+          		}
+          		if(!found) return false;
+          		std::vector<int> rev;
+          		for(int c = goal; c != -1 && c != start; c = parent[c]) rev.push_back(c);
+          		for(int i = (int)rev.size() - 1; i >= 0; i--){
+          			float p[3];
+          			Centre(rev[i] % w, rev[i] / w, p);
+          			out.push_back(p[0]); out.push_back(p[2]);
+          		}
+          		if(exact && !out.empty()){ out[out.size() - 2] = b[0]; out[out.size() - 1] = b[2]; }
+          		return true;
+          	}
+          	//A free place at random, between lo and hi units from a.
+          	bool RandomGoal(const float *a, float lo, float hi, float *out){
+          		for(int tries = 0; tries < 14; tries++){
+          			float ang = (rand() % 6283) / 1000.0f, d = lo + (hi - lo) * ((rand() % 1000) / 1000.0f);
+          			float x = a[0] + sinf(ang) * d, z = a[2] + cosf(ang) * d;
+          			int cx = (int)floorf(x / cs), cy = (int)floorf(-z / cs);
+          			if(!Inside(cx, cy) || Blocked(cx, cy)) continue;
+          			Centre(cx, cy, out);
+          			return true;
+          		}
+          		return false;
+          	}
+          };
+          #endif
+          '''
+          open("src/game/TMNav.h", "wb").write(HDR.encode("latin1"))
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "int g_bldgShatter = 1;\n", "int g_bldgShatter = 1;\nint g_botPathfind = 1, g_botRoam = 1;	//Bots find their way round walls (A* on a grid) / roam when there is nothing to chase.\nfloat g_botNavCell = 3.0f;	//Size of a navigation cell in world units.\n", "nav globals")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, "		if(cfg.FindKey(\"BuildingShatter\")) cfg.GetIntVal(&g_bldgShatter);\n", "		if(cfg.FindKey(\"BuildingShatter\")) cfg.GetIntVal(&g_bldgShatter);\n		if(cfg.FindKey(\"BotPathfind\")) cfg.GetIntVal(&g_botPathfind);\n		if(cfg.FindKey(\"BotRoam\")) cfg.GetIntVal(&g_botRoam);\n		if(cfg.FindKey(\"BotNavCell\")) cfg.GetFloatVal(&g_botNavCell);\n", "nav config")
+          save(p, s, crlf)
+
+          p = "src/game/Terrain.h"
+          s, crlf = load(p)
+          s = once(s, "extern int g_bldgShatter;\t//Walls shatter into chunks.\n", "extern int g_bldgShatter;\t//Walls shatter into chunks.\nextern int g_botPathfind, g_botRoam;\nextern float g_botNavCell;\n", "nav externs")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.h"
+          s, crlf = load(p)
+          s = once(s, '#include "Vector.h"\n', '#include <vector>\n#include "Vector.h"\n', "ai include")
+          s = once(s, "	Vec3			stallPos;\n", "	Vec3			stallPos;\n	//Pathfinding (see TMNav.h): the planned way round obstacles, and the roaming goal.\n	std::vector<float> navPts;\n	int				navIdx, navTimer, navFailTimer, navForceTimer, roamTimer, roamCool;\n	float			navGoal[3], roamGoal[3];\n	bool			roamHas;\n	bool NavSteer(const float *goal, int maxExp);\n	void RoamDrive();\n	void NavStuck();\n", "ai members")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "EntityTank.h"\n', '#include "EntityTank.h"\n#define TMNAV_GROUND(x, z) (CTankGame::Get().GetVW()->Map.FGetI((x), -(z)))\n#define TMNAV_MAPW() (CTankGame::Get().GetVW()->Map.Width())\n#define TMNAV_MAPH() (CTankGame::Get().GetVW()->Map.Height())\n#include "TMNav.h"\nstatic TMNavGrid g_nav;\n', "nav include")
+          s = once(s, "	roleTimer = 0; roleCached = false;\n", "	roleTimer = 0; roleCached = false;\n	navIdx = 0; navTimer = navFailTimer = navForceTimer = roamTimer = roamCool = 0; roamHas = false;\n	navGoal[0] = navGoal[1] = navGoal[2] = 0.0f; roamGoal[0] = roamGoal[1] = roamGoal[2] = 0.0f;\n", "ai ctor")
+          s = once(s, "		backoffTimer = std::max(0, backoffTimer - ms);\n", "		backoffTimer = std::max(0, backoffTimer - ms);\n		navTimer -= ms; roamTimer -= ms; navFailTimer = std::max(0, navFailTimer - ms); navForceTimer = std::max(0, navForceTimer - ms); roamCool = std::max(0, roamCool - ms);\n", "ai timers")
+          s = once(s, "			stallAge = 30000;\n", "			stallAge = 30000;\n			NavStuck();\n", "ai stuck")
+          NAV = r'''//Pathfinding.  When the straight way to the goal is blocked (a wall, deep water, a cliff) the bot follows an A* path over the navigation grid and
+          //cuts corners wherever the straight line is clear. Returns true when it steered the bot (ai_moveto set), false to drive as before.
+          bool CTankAI::NavSteer(const float *goal, int maxExp)
+          {
+          	if(!g_botPathfind) return false;
+          	VoxelWorld *vw = CTankGame::Get().GetVW();
+          	int now = (int)vw->Time();
+          	g_nav.Refresh(now);
+          	float pos[3] = {ThisTank->Position[0], 0.0f, ThisTank->Position[2]}, gl[3] = {goal[0], 0.0f, goal[2]};
+          	if(navForceTimer <= 0 && g_nav.LineClear(pos, gl)){ navPts.clear(); return false; }
+          	if(navFailTimer > 0 && navPts.empty()) return false;
+          	float gdx = gl[0] - navGoal[0], gdz = gl[2] - navGoal[2];
+          	if(navPts.empty() || navTimer <= 0 || (gdx * gdx + gdz * gdz > 100.0f && navTimer < 1800)){
+          		static int planAt = -1;	//One search per millisecond tick at most, so a crowd of bots does not all plan in one frame.
+          		if(planAt == now){
+          			if(navPts.empty()) return false;
+          		}else{
+          			planAt = now;
+          			std::vector<float> np;
+          			if(g_nav.Find(pos, gl, np, maxExp)){ navPts.swap(np); navIdx = 0; navTimer = 2500; navGoal[0] = gl[0]; navGoal[1] = 0.0f; navGoal[2] = gl[2]; }
+          			else{ navPts.clear(); navFailTimer = 4000; return false; }
+          		}
+          	}
+          	int n = (int)navPts.size() / 2;
+          	if(n <= 0) return false;
+          	while(navIdx < n - 1){
+          		float dx = navPts[navIdx * 2] - pos[0], dz = navPts[navIdx * 2 + 1] - pos[2];
+          		if(dx * dx + dz * dz < 16.0f) navIdx++; else break;
+          	}
+          	int best = navIdx;
+          	for(int i = navIdx + 1; i < n && i <= navIdx + 14; i++){
+          		float q[3] = {navPts[i * 2], 0.0f, navPts[i * 2 + 1]};
+          		float dx = q[0] - pos[0], dz = q[2] - pos[2];
+          		if(dx * dx + dz * dz > 2025.0f) break;
+          		if(g_nav.LineClear(pos, q)) best = i; else break;
+          	}
+          	navIdx = best;
+          	int nx = std::min(n - 1, best + 1);
+          	ThisTank->ai_moveto[0] = navPts[best * 2]; ThisTank->ai_moveto[1] = ThisTank->Position[1]; ThisTank->ai_moveto[2] = navPts[best * 2 + 1];
+          	ThisTank->ai_moveto2[0] = navPts[nx * 2]; ThisTank->ai_moveto2[1] = ThisTank->Position[1]; ThisTank->ai_moveto2[2] = navPts[nx * 2 + 1];
+          	ThisTank->ai_movespeed = 0;
+          	BackUpOK = false;
+          	return true;
+          }
+
+          //Nothing to chase: drive to a random free spot, then pick another.
+          void CTankAI::RoamDrive()
+          {
+          	if(!g_botRoam || !g_botPathfind || roamCool > 0) return;
+          	VoxelWorld *vw = CTankGame::Get().GetVW();
+          	g_nav.Refresh((int)vw->Time());
+          	float pos[3] = {ThisTank->Position[0], 0.0f, ThisTank->Position[2]};
+          	float dx = pos[0] - roamGoal[0], dz = pos[2] - roamGoal[2];
+          	if(!roamHas || roamTimer <= 0 || dx * dx + dz * dz < 64.0f){
+          		roamHas = g_nav.RandomGoal(pos, 40.0f, 200.0f, roamGoal);
+          		roamTimer = 25000; navPts.clear(); navFailTimer = 0;
+          		if(!roamHas){ roamCool = 1500; return; }
+          	}
+          	ThisTank->ai_moveto[0] = roamGoal[0]; ThisTank->ai_moveto[1] = ThisTank->Position[1]; ThisTank->ai_moveto[2] = roamGoal[2];
+          	CopyVec3(ThisTank->ai_moveto, ThisTank->ai_moveto2);
+          	ThisTank->ai_movespeed = 0;
+          	ThisTank->ai_movetoradius = 100.0f;
+          	holdStill = false;
+          	BackUpOK = false;
+          	if(!NavSteer(roamGoal, 60000)){
+          		if(navFailTimer > 0){ roamHas = false; roamCool = 1500; navFailTimer = 0; }	//Cannot get there: try somewhere else shortly.
+          		else AvoidSteep();
+          	}
+          }
+
+          //Stuck although the grid said the way was free (a prop, a wreck, a corner): remember the spot and the one ahead, and plan round them.
+          void CTankAI::NavStuck()
+          {
+          	if(!g_botPathfind) return;
+          	int now = (int)CTankGame::Get().GetVW()->Time();
+          	g_nav.Refresh(now);
+          	float hd = ThisTank->Rotation[1];
+          	g_nav.MarkBad(ThisTank->Position[0], ThisTank->Position[2], now);
+          	g_nav.MarkBad(ThisTank->Position[0] + sinf(hd) * g_nav.cs * 1.2f, ThisTank->Position[2] + cosf(hd) * g_nav.cs * 1.2f, now);
+          	navForceTimer = 5000; navPts.clear(); navTimer = 0;
+          }
+
+          void CTankAI::UpdateDestination(EntityTankGod *egod)
+          {
+          '''
+          s = once(s, "void CTankAI::UpdateDestination(EntityTankGod *egod)\n{\n", NAV, "ai nav funcs")
+          s = once(s, "			if(leaderE && t == leaderE) FollowSlot(leaderE);\n			AvoidSteep();\n		}\n", "			if(leaderE && t == leaderE) FollowSlot(leaderE);\n			if(!NavSteer(ThisTank->ai_moveto, 150000)) AvoidSteep();\n		}else{\n			RoamDrive();\n		}\n", "ai hook")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "static void TMDebrisStep(Mat43 m, Vec3 vel, Vec3 rot, Vec3 ang, float radius, float t, const float *grav, VoxelWorld *vw){\n\tfor(int i = 0; i < 3; i++){\n\t\tm[3][i] += vel[i] * t + grav[i] * t * t * 0.5f;\n\t\tvel[i] += grav[i] * t;\n\t\trot[i] += ang[i] * t;\n\t}\n",
+          "bool WallActive();\nbool WallProbePoint(const float *prev, float *cur, float margin);\nstatic void TMDebrisStep(Mat43 m, Vec3 vel, Vec3 rot, Vec3 ang, float radius, float t, const float *grav, VoxelWorld *vw){\n\tfloat pv[3] = {m[3][0], m[3][1], m[3][2]};\n\tfor(int i = 0; i < 3; i++){\n\t\tm[3][i] += vel[i] * t + grav[i] * t * t * 0.5f;\n\t\tvel[i] += grav[i] * t;\n\t\trot[i] += ang[i] * t;\n\t}\n\tif(WallActive()){	//Blown-off parts bounce off triangle walls instead of flying through them.\n\t\tfloat q[3] = {m[3][0], m[3][1], m[3][2]};\n\t\tif(WallProbePoint(pv, q, radius * 0.8f)){\n\t\t\tfloat dd[3] = {q[0] - m[3][0], q[1] - m[3][1], q[2] - m[3][2]};\n\t\t\tfloat dl = sqrtf(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);\n\t\t\tif(dl > 1e-5f){\n\t\t\t\tfor(int a = 0; a < 3; a++){ m[3][a] = q[a]; dd[a] /= dl; }\n\t\t\t\tfloat vn = vel[0] * dd[0] + vel[1] * dd[1] + vel[2] * dd[2];\n\t\t\t\tif(vn < 0.0f) for(int a = 0; a < 3; a++) vel[a] -= 1.3f * vn * dd[a];\n\t\t\t\tfor(int a = 0; a < 3; a++) ang[a] *= 0.7f;\n\t\t\t}\n\t\t}\n\t}\n", "debris wall bounce")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
