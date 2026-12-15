@@ -7345,6 +7345,173 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Triangle walls for camera and props
+        shell: bash
+        run: |
+          # Triangle walls (buildings in exact triangle mode) now also stop the chase camera, movable props and the chunks of shattered objects, not only tank hulls.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/Physics.h"
+          s, crlf = load(p)
+          s = once(s, "bool WallActive();\n", "bool WallActive();\nbool WallProbePoint(const float *prev, float *cur, float margin);	//Pushes a point (prev -> cur, world space) out of every triangle wall. True if it moved.\nbool WallBlockSegment(const float *a, const float *b, float margin);	//Does a wall lie between a and b (or b is right against one, farther in than a)? For the camera.\n", "Physics.h")
+          save(p, s, crlf)
+
+          p = "src/game/Physics.cpp"
+          s, crlf = load(p)
+          new = r'''bool WallActive(){
+          	return !g_walls.empty() || g_wcells > 0;
+          }
+          bool WallProbePoint(const float *prev, float *cur, float margin){
+          	bool moved = false;
+          	for(size_t s = 0; s < g_walls.size(); s++) if(g_walls[s]->Probe(prev, cur, margin)) moved = true;
+          	return moved;
+          }
+          bool WallBlockSegment(const float *a, const float *b, float margin){
+          	for(size_t s = 0; s < g_walls.size(); s++){
+          		const WallSet *w = g_walls[s];
+          		if(w->gw <= 0) continue;
+          		float lox = std::min(a[0], b[0]) - margin, hix = std::max(a[0], b[0]) + margin;
+          		float loz = std::min(a[2], b[2]) - margin, hiz = std::max(a[2], b[2]) + margin;
+          		if(hix < w->minx || lox > w->maxx || hiz < w->minz || loz > w->maxz) continue;
+          		int ix0 = std::max(0, std::min(w->gw - 1, (int)((lox - w->minx) / w->cw))), ix1 = std::max(0, std::min(w->gw - 1, (int)((hix - w->minx) / w->cw)));
+          		int iz0 = std::max(0, std::min(w->gh - 1, (int)((loz - w->minz) / w->ch))), iz1 = std::max(0, std::min(w->gh - 1, (int)((hiz - w->minz) / w->ch)));
+          		for(int iz = iz0; iz <= iz1; iz++){
+          			for(int ix = ix0; ix <= ix1; ix++){
+          				const std::vector<int> &c = w->grid[(size_t)iz * w->gw + ix];
+          				for(size_t k = 0; k < c.size(); k++){
+          					const float *v = &w->tri[(size_t)c[k] * 9];
+          					const float *p = &w->pl[(size_t)c[k] * 4];
+          					float ds0 = p[0] * a[0] + p[1] * a[1] + p[2] * a[2] + p[3];
+          					float ds1 = p[0] * b[0] + p[1] * b[1] + p[2] * b[2] + p[3];
+          					bool cross = (ds0 > 0.0f) != (ds1 > 0.0f);
+          					bool nearb = !cross && fabsf(ds1) < margin && fabsf(ds0) > fabsf(ds1);	//Right against the wall, and nearer to it than the start.
+          					if(!cross && !nearb) continue;
+          					float q[3];
+          					if(cross){
+          						float t = ds0 / (ds0 - ds1);
+          						for(int i = 0; i < 3; i++) q[i] = a[i] + (b[i] - a[i]) * t;
+          					}else{
+          						for(int i = 0; i < 3; i++) q[i] = b[i] - p[i] * ds1;
+          					}
+          					bool in = true;
+          					for(int e = 0; e < 3 && in; e++){
+          						const float *a0 = &v[e * 3], *a1 = &v[((e + 1) % 3) * 3];
+          						float ex = a1[0] - a0[0], ey = a1[1] - a0[1], ez = a1[2] - a0[2];
+          						float wx = q[0] - a0[0], wy = q[1] - a0[1], wz = q[2] - a0[2];
+          						float cx = ey * wz - ez * wy, cy = ez * wx - ex * wz, cz = ex * wy - ey * wx;
+          						float len = sqrtf(ex * ex + ey * ey + ez * ez);
+          						if(cx * p[0] + cy * p[1] + cz * p[2] < -0.05f * len) in = false;
+          					}
+          					if(in) return true;
+          				}
+          			}
+          		}
+          	}
+          	return false;
+          }
+          '''
+          s = once(s, "bool WallActive(){\n	return !g_walls.empty() || g_wcells > 0;\n}\n", new, "Physics.cpp")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, "inline bool PointsNotInTerrain(C3Point pt1, C3Point pt2, C3Point pt3)\n{\n", """bool WallActive();
+          bool WallBlockSegment(const float *a, const float *b, float margin);
+          static float g_camAnchor[3] = {0.0f, 0.0f, 0.0f};	//The camera's focus (the tank); a triangle wall between it and the camera pulls the camera in.
+          static bool g_camAnchorOn = false;
+          static inline bool CamBlockedByWall(C3Point pt){
+          	if(!g_camAnchorOn) return false;
+          	float b[3] = {pt.x(), pt.y(), pt.z()};
+          	return WallBlockSegment(g_camAnchor, b, 0.4f);
+          }
+          inline bool PointsNotInTerrain(C3Point pt1, C3Point pt2, C3Point pt3)
+          {
+          	if(CamBlockedByWall(pt1) || CamBlockedByWall(pt2) || CamBlockedByWall(pt3)) return false;
+          """, "PointsNotInTerrain")
+          s = once(s, "		tmpPos[i] = LERP(tmpPos[i], PlayerEnt->Position[i], min(VW.FrameFrac() * 40.0f, 0.95f));\n	}\n", "		tmpPos[i] = LERP(tmpPos[i], PlayerEnt->Position[i], min(VW.FrameFrac() * 40.0f, 0.95f));\n	}\n	g_camAnchor[0] = tmpPos[0]; g_camAnchor[1] = tmpPos[1] + 1.0f; g_camAnchor[2] = tmpPos[2];\n	g_camAnchorOn = WallActive();\n", "camera anchor")
+          save(p, s, crlf)
+
+          p = "src/game/EntityProp.h"
+          s, crlf = load(p)
+          s = once(s, "		ScaleAddVec3(g, h, Velocity);\n		ScaleAddVec3(Velocity, h, Position);\n", """		Vec3 wprev[PROP_MAXPTS];	//Where the contact points were: for the triangle walls.
+          		bool wact = WallActive() && npts > 0;
+          		if(wact) for(int k = 0; k < npts; k++){ Vec3 r0; Vec3MulMat3(pts[k], R, r0); AddVec3(Position, r0, wprev[k]); }
+          		ScaleAddVec3(g, h, Velocity);
+          		ScaleAddVec3(Velocity, h, Position);
+          """, "prop prev points")
+          s = once(s, "		if(maxpen > 0.0f) Position[1] += std::min(0.5f, maxpen * 0.8f);\n", """		if(wact){	//Triangle walls of buildings: the contact points are kept out of them and the prop bounces off.
+          			for(int it = 0; it < 2; it++){
+          				bool whit = false;
+          				for(int k = 0; k < npts; k++){
+          					Vec3 r, p, q;
+          					Vec3MulMat3(pts[k], R, r);
+          					AddVec3(Position, r, p);
+          					CopyVec3(p, q);
+          					if(!WallProbePoint(wprev[k], q, 0.03f)) continue;
+          					Vec3 d, n;
+          					SubVec3(q, p, d);
+          					float dl = LengthVec3(d);
+          					if(dl < 1e-5f) continue;
+          					ScaleVec3(d, 1.0f / dl, n);
+          					whit = true;
+          					ScaleAddVec3(n, std::min(dl, 0.5f), Position);
+          					Vec3 vp, wxr;
+          					CrossVec3(w, r, wxr);
+          					AddVec3(Velocity, wxr, vp);
+          					float vn = DotVec3(vp, n);
+          					if(vn >= 0.0f) continue;
+          					Vec3 rxn, irxn, c, J;
+          					CrossVec3(r, n, rxn);
+          					IinvMul(rxn, irxn);
+          					CrossVec3(irxn, r, c);
+          					float den = 1.0f + DotVec3(n, c);
+          					float e = (it == 0 && vn < -3.0f) ? TP->type_bounce : 0.0f;
+          					ScaleVec3(n, -(1.0f + e) * vn / den, J);
+          					Impulse(p, J);
+          				}
+          				if(!whit) break;
+          			}
+          		}
+          		if(maxpen > 0.0f) Position[1] += std::min(0.5f, maxpen * 0.8f);
+          """, "prop wall contacts")
+          save(p, s, crlf)
+
+          p = "src/game/TMShatter.h"
+          s, crlf = load(p)
+          s = once(s, "extern float g_bldgSmoke;\n", "extern float g_bldgSmoke;\nbool WallActive();\nbool WallProbePoint(const float *prev, float *cur, float margin);\n", "shatter decls")
+          s = once(s, "		ScaleAddVec3(g, dt, d->vel);\n		ScaleAddVec3(d->vel, dt, d->pos);\n", """		float wp[3] = {d->pos[0], d->pos[1], d->pos[2]};
+          		ScaleAddVec3(g, dt, d->vel);
+          		ScaleAddVec3(d->vel, dt, d->pos);
+          		if(WallActive()){	//Chunks bounce off the triangle walls of other buildings.
+          			float q[3] = {d->pos[0], d->pos[1], d->pos[2]};
+          			if(WallProbePoint(wp, q, d->rad * 0.8f)){
+          				float dd[3] = {q[0] - d->pos[0], q[1] - d->pos[1], q[2] - d->pos[2]};
+          				float dl = sqrtf(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
+          				if(dl > 1e-5f){
+          					for(int a = 0; a < 3; a++){ d->pos[a] = q[a]; dd[a] /= dl; }
+          					float vn = d->vel[0] * dd[0] + d->vel[1] * dd[1] + d->vel[2] * dd[2];
+          					if(vn < 0.0f) for(int a = 0; a < 3; a++) d->vel[a] -= 1.3f * vn * dd[a];
+          					ScaleVec3(d->w, 0.7f);
+          				}
+          			}
+          		}
+          """, "shatter wall bounce")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
