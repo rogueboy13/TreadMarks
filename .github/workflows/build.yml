@@ -7598,6 +7598,11 @@ jobs:
           			if(j + 1 < N) mx = std::max(mx, fabsf(hs[j + 1][i] - hs[j][i]) / step);
           			if(WallCellNear(x0 + i * step, -(y0 + j * step), hs[j][i] + 0.5f, 1.0f)) blocked = true;
           		}
+          		if(!blocked && WallActive()){	//A triangle wall through the cell (the two diagonals and the two middle lines).
+          			float y = lo + 0.8f, x1 = x0 + cs, z0 = -y0, z1 = -(y0 + cs), xm = x0 + cs * 0.5f, zm = -(y0 + cs * 0.5f);
+          			float L[4][6] = {{x0, y, z0, x1, y, z1}, {x0, y, z1, x1, y, z0}, {x0, y, zm, x1, y, zm}, {xm, y, z0, xm, y, z1}};
+          			for(int q = 0; q < 4 && !blocked; q++) if(WallBlockSegment(&L[q][0], &L[q][3], 1.0f)) blocked = true;
+          		}
           		if(!blocked){
           			float cx2 = x0 + cs * 0.5f, cz2 = -(y0 + cs * 0.5f);
           			float fl = FloorQuery(cx2, cz2, std::max(hs[1][1], 2.0f) + 8.0f);
@@ -7912,6 +7917,12 @@ jobs:
           '''
           s = once(s, "void CTankAI::UpdateDestination(EntityTankGod *egod)\n{\n", NAV, "ai nav funcs")
           s = once(s, "			if(leaderE && t == leaderE) FollowSlot(leaderE);\n			AvoidSteep();\n		}\n", "			if(leaderE && t == leaderE) FollowSlot(leaderE);\n			if(!NavSteer(ThisTank->ai_moveto, 150000)) AvoidSteep();\n		}else{\n			RoamDrive();\n		}\n", "ai hook")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = once(s, "static bool AIWall(const float *p, float heading, float dist){\n\tfloat sx = sinf(heading), sz = cosf(heading);\n", "static bool AIWall(const float *p, float heading, float dist){\n\tfloat sx = sinf(heading), sz = cosf(heading);\n\tif(WallActive()) for(int k = -1; k <= 1; k++){	//Triangle walls: three lines side by side, the width of a tank.\n\t\tfloat a[3] = {p[0] + sz * 1.8f * k, p[1] + 0.8f, p[2] - sx * 1.8f * k}, b[3] = {a[0] + sx * dist, a[1], a[2] + sz * dist};\n\t\tif(WallBlockSegment(a, b, 1.0f)) return true;\n\t}\n", "ai triangle wall")
+          s = once(s, "\treturn true;\n}\n\nbool CTankAI::CheckFire()", "\tif(ShellActive()){	//A triangle wall between the two tanks: no shot.\n\t\tfloat a[3] = {ThisTank->Position[0], ThisTank->Position[1] + 1.0f, ThisTank->Position[2]}, b[3] = {Enemy->Position[0], Enemy->Position[1] + 1.0f, Enemy->Position[2]}, hit[3];\n\t\tint ow;\n\t\tif(ShellQuery(a, b, hit, &ow)) return false;\n\t}\n\treturn true;\n}\n\nbool CTankAI::CheckFire()", "ai los triangle")
           save(p, s, crlf)
 
           p = "src/game/EntityRacetank.cpp"
