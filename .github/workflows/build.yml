@@ -6826,6 +6826,306 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Wall shatter and building smoke
+        shell: bash
+        run: |
+          # Walls and fences (buildings with sink = 0) shatter into flying chunks of their own triangles when destroyed, and building collapses give much more smoke.
+          # config.cfg: BuildingShatter = 1 (0 = off), BuildingSmoke = 2.0 (1 = the old amount). In a building .ent: shatter = 1/0 (default: on for sink = 0), shatterpieces = 24.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/Terrain.h"
+          s, crlf = load(p)
+          s = once(s, "extern float g_markerDist;", "extern float g_bldgSmoke;\t//Smoke amount when a building falls (1 = old).\nextern int g_bldgShatter;\t//Walls shatter into chunks.\nextern float g_markerDist;", "Terrain.h")
+          save(p, s, crlf)
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "float g_markerDist = 150.0f;", "float g_markerDist = 150.0f;\nfloat g_bldgSmoke = 2.0f;\nint g_bldgShatter = 1;", "Terrain.cpp")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n', '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n		if(cfg.FindKey("BuildingSmoke")) cfg.GetFloatVal(&g_bldgSmoke);\n		if(cfg.FindKey("BuildingShatter")) cfg.GetIntVal(&g_bldgShatter);\n', "config keys")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...\n", "	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...\n	int type_shatter;	//1 = blows apart into chunks when destroyed, 0 = not, -1 = only if it does not sink.\n	int type_shatterpieces;	//Most chunks it breaks into.\n", "type fields")
+          s = once(s, "	std::vector<int> wcells;	//Map cells this building made into wall cells (pairs of column, row).\n", """	std::vector<int> wcells;	//Map cells this building made into wall cells (pairs of column, row).
+          	struct Debris{ Mesh *m; MeshObject mo; Vec3 pos, vel, w; Mat3 R; float rad, age, life; };
+          	std::vector<Debris*> debris;	//Chunks of a shattered building.
+          	bool shattered;
+          	void Shatter(EntityMesh *src, const float *from);
+          	void ShatterStep();
+          """, "building members")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "EntityProp.h"\n', '#include "EntityProp.h"\nextern float g_bldgSmoke;\nextern int g_bldgShatter;\n', "externs")
+          s = once(s, '	type_deathexplo = "firebig";\n', '	type_deathexplo = "firebig";\n	type_shatter = -1;\n	type_shatterpieces = 24;\n', "type defaults")
+          s = once(s, '		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);\n', '		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);\n		if(cfg->FindKey("shatter")) cfg->GetIntVal(&type_shatter);\n		if(cfg->FindKey("shatterpieces")) cfg->GetIntVal(&type_shatterpieces);\n', "type keys")
+          s = once(s, "	for(int i = 0; i < 16; i++) parts[i] = 0;\n}\n", "	for(int i = 0; i < 16; i++) parts[i] = 0;\n	shattered = false;\n}\n", "ctor")
+          s = once(s, "EntityBuilding::~EntityBuilding(){\n", "EntityBuilding::~EntityBuilding(){\n	for(size_t di = 0; di < debris.size(); di++){ if(debris[di]){ delete debris[di]->m; delete debris[di]; } }\n	debris.clear();\n", "dtor")
+
+          new_funcs = r'''//Smoke multipliers for a falling building, from BuildingSmoke (1 = the old amount): how many puffs, how big, how long they last.
+          static void TMBldgSmoke(float &k, float &sz, float &life){
+          	float sm = std::max(0.0f, std::min(g_bldgSmoke, 6.0f));
+          	k = std::max(0.1f, 1.0f + (sm - 1.0f) * 0.6f);
+          	sz = std::max(0.3f, 1.0f + (sm - 1.0f) * 0.5f);
+          	life = std::max(0.3f, 1.0f + (sm - 1.0f) * 0.4f);
+          }
+          struct TMShTri{ float p[3][3]; float uv[3][2]; float vn[3][3]; unsigned char vc[3][3]; float pn[3]; float c[3]; };
+          struct TMShCorner{ int idx; float u, v; unsigned char c[3]; };
+          //Breaks the mesh of src (its triangles, as they stand in the world) into chunks that fly apart. from = where it was hit.
+          void EntityBuilding::Shatter(EntityMesh *src, const float *from){
+          	if(!src) return;
+          	EntityMeshType *MT = (EntityMeshType*)src->TypePtr;
+          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
+          	Mesh *sm = MT ? MT->mesh : NULL;
+          	if(!sm || sm->nPoly < 1 || sm->nVertex < 3 || !sm->Poly || !sm->Vertex) return;
+          	MeshObject &mo0 = src->meshobj;
+          	std::vector<TMShTri> tris;
+          	tris.reserve(sm->nPoly);
+          	TMShCorner A = {0, 0, 0, {255, 255, 255}}, B = A, C = A;
+          	bool par = false;
+          	for(int p = 0; p < sm->nPoly; p++){
+          		Poly3D &pp = sm->Poly[p];
+          		TMShCorner N[3];
+          		bool start = (pp.Flags != POLY_STRIP);
+          		for(int k = 0; k < (start ? 3 : 1); k++){
+          			N[k].idx = pp.Points[k]; N[k].u = pp.UV.U[k]; N[k].v = pp.UV.V[k];
+          			for(int q = 0; q < 3; q++) N[k].c[q] = pp.VC[k][q];
+          		}
+          		const TMShCorner *t0, *t1, *t2;
+          		if(start){ A = N[0]; B = N[1]; C = N[2]; par = false; t0 = &A; t1 = &B; t2 = &C; }
+          		else{
+          			A = B; B = C; C = N[0]; par = !par;
+          			if(par){ t0 = &B; t1 = &A; t2 = &C; }	//Odd triangles of a strip are wound the other way round.
+          			else{ t0 = &A; t1 = &B; t2 = &C; }
+          		}
+          		const TMShCorner *tc[3] = {t0, t1, t2};
+          		bool ok = true;
+          		for(int k = 0; k < 3; k++) if(tc[k]->idx < 0 || tc[k]->idx >= sm->nVertex) ok = false;
+          		if(!ok) continue;
+          		TMShTri t;
+          		memset(&t, 0, sizeof(t));
+          		for(int k = 0; k < 3; k++){
+          			const TMShCorner &cc = *tc[k];
+          			float lv[3] = {sm->Vertex[cc.idx][0], sm->Vertex[cc.idx][1], sm->Vertex[cc.idx][2]}, wv[3];
+          			Vec3MulMat3(lv, mo0.Orient, wv);
+          			for(int q = 0; q < 3; q++){ t.p[k][q] = wv[q] + mo0.Pos[q]; t.c[q] += t.p[k][q] / 3.0f; }
+          			t.uv[k][0] = cc.u; t.uv[k][1] = cc.v;
+          			for(int q = 0; q < 3; q++) t.vc[k][q] = cc.c[q];
+          			float ln[3] = {pp.Normal[0], pp.Normal[1], pp.Normal[2]};
+          			if(sm->VertNorm && cc.idx < sm->nVertNorm){ ln[0] = sm->VertNorm[cc.idx][0]; ln[1] = sm->VertNorm[cc.idx][1]; ln[2] = sm->VertNorm[cc.idx][2]; }
+          			Vec3MulMat3(ln, mo0.Orient, t.vn[k]);
+          			NormVec3(t.vn[k]);
+          		}
+          		float pn[3] = {pp.Normal[0], pp.Normal[1], pp.Normal[2]};
+          		Vec3MulMat3(pn, mo0.Orient, t.pn);
+          		NormVec3(t.pn);
+          		tris.push_back(t);
+          	}
+          	int nt = (int)tris.size();
+          	if(nt < 1) return;
+          	//Pick chunk centres: farthest-point sampling over the triangle centres, then one round of re-centring.
+          	int K = std::min(std::max(2, TP->type_shatterpieces), nt);
+          	std::vector<int> seed;
+          	std::vector<float> dmin(nt, 1e30f);
+          	seed.push_back(rand() % nt);
+          	while((int)seed.size() < K){
+          		const float *sc = tris[seed.back()].c;
+          		int best = 0; float bd = -1.0f;
+          		for(int i = 0; i < nt; i++){
+          			float dx = tris[i].c[0] - sc[0], dy = tris[i].c[1] - sc[1], dz = tris[i].c[2] - sc[2];
+          			float d = dx * dx + dy * dy + dz * dz;
+          			if(d < dmin[i]) dmin[i] = d;
+          			if(dmin[i] > bd){ bd = dmin[i]; best = i; }
+          		}
+          		if(bd <= 0.0f) break;
+          		seed.push_back(best);
+          	}
+          	K = (int)seed.size();
+          	std::vector<float> cen(K * 3);
+          	for(int k = 0; k < K; k++){ cen[k * 3] = tris[seed[k]].c[0]; cen[k * 3 + 1] = tris[seed[k]].c[1]; cen[k * 3 + 2] = tris[seed[k]].c[2]; }
+          	std::vector<int> owner(nt, 0);
+          	for(int pass = 0; pass < 2; pass++){
+          		for(int i = 0; i < nt; i++){
+          			float bd = 1e30f; int bk = 0;
+          			for(int k = 0; k < K; k++){
+          				float dx = tris[i].c[0] - cen[k * 3], dy = tris[i].c[1] - cen[k * 3 + 1], dz = tris[i].c[2] - cen[k * 3 + 2];
+          				float d = dx * dx + dy * dy + dz * dz;
+          				if(d < bd){ bd = d; bk = k; }
+          			}
+          			owner[i] = bk;
+          		}
+          		if(pass == 0){
+          			std::vector<float> sum(K * 3, 0.0f); std::vector<int> cnt(K, 0);
+          			for(int i = 0; i < nt; i++){ for(int q = 0; q < 3; q++) sum[owner[i] * 3 + q] += tris[i].c[q]; cnt[owner[i]]++; }
+          			for(int k = 0; k < K; k++) if(cnt[k] > 0) for(int q = 0; q < 3; q++) cen[k * 3 + q] = sum[k * 3 + q] / cnt[k];
+          		}
+          	}
+          	//Where the blast comes from: the middle of the object, low down, so chunks go outwards and up.
+          	float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, mid[3] = {0, 0, 0};
+          	for(int i = 0; i < nt; i++) for(int q = 0; q < 3; q++){ mn[q] = std::min(mn[q], tris[i].c[q]); mx[q] = std::max(mx[q], tris[i].c[q]); mid[q] += tris[i].c[q] / nt; }
+          	float org[3] = {mid[0], mn[1] + (mx[1] - mn[1]) * 0.15f, mid[2]};
+          	if(from){ org[0] = org[0] * 0.7f + from[0] * 0.3f; org[2] = org[2] * 0.7f + from[2] * 0.3f; }
+          	float ext = std::max(std::max(mx[0] - mn[0], mx[2] - mn[2]), mx[1] - mn[1]);
+          	float spd = std::max(0.7f, std::min(1.8f, sqrtf(std::max(ext, 0.1f)) / 2.5f));
+          	int flags = MT->type_rendflags & ~MESH_SCALE_MATRIX;	//The scale is already in the vertices.
+          	for(int k = 0; k < K; k++){
+          		std::vector<int> mem;
+          		for(int i = 0; i < nt; i++) if(owner[i] == k) mem.push_back(i);
+          		if(mem.empty()) continue;
+          		float c[3] = {0, 0, 0};
+          		for(size_t i = 0; i < mem.size(); i++) for(int q = 0; q < 3; q++) c[q] += tris[mem[i]].c[q] / (float)mem.size();
+          		Mesh *pm = new Mesh();
+          		if(!pm->Init((int)mem.size() * 3, (int)mem.size())){ delete pm; continue; }
+          		pm->VertNorm = new Vector[mem.size() * 3];
+          		pm->nVertNorm = (int)mem.size() * 3;
+          		float rad = 0.0f;
+          		for(size_t i = 0; i < mem.size(); i++){
+          			const TMShTri &t = tris[mem[i]];
+          			Poly3D &po = pm->Poly[i];
+          			po.SetPoints((int)i * 3, (int)i * 3 + 1, (int)i * 3 + 2);
+          			po.Flags = POLY_NORMAL; po.Group = 0;
+          			po.Normal[0] = t.pn[0]; po.Normal[1] = t.pn[1]; po.Normal[2] = t.pn[2];
+          			for(int v = 0; v < 3; v++){
+          				float dx = t.p[v][0] - c[0], dy = t.p[v][1] - c[1], dz = t.p[v][2] - c[2];
+          				pm->Vertex[i * 3 + v][0] = dx; pm->Vertex[i * 3 + v][1] = dy; pm->Vertex[i * 3 + v][2] = dz;
+          				rad = std::max(rad, sqrtf(dx * dx + dy * dy + dz * dz));
+          				pm->VertNorm[i * 3 + v][0] = t.vn[v][0]; pm->VertNorm[i * 3 + v][1] = t.vn[v][1]; pm->VertNorm[i * 3 + v][2] = t.vn[v][2];
+          				po.UV.U[v] = t.uv[v][0]; po.UV.V[v] = t.uv[v][1];
+          				for(int q = 0; q < 3; q++) po.VC[v][q] = t.vc[v][q];
+          			}
+          		}
+          		pm->HasVCol = sm->HasVCol;
+          		pm->texture = sm->texture;
+          		pm->LodBias = sm->LodBias; pm->LodLevel = 0; pm->NextLOD = NULL;
+          		pm->MakeBounding();
+          		Debris *d = new Debris();
+          		d->m = pm;
+          		for(int q = 0; q < 3; q++) d->pos[q] = c[q];
+          		IdentityMat3(d->R);
+          		float r1 = (float)rand() / (float)RAND_MAX, r2 = (float)rand() / (float)RAND_MAX, r3 = (float)rand() / (float)RAND_MAX;
+          		float dir[3] = {c[0] - org[0], c[1] - org[1], c[2] - org[2]};
+          		float dl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+          		if(dl < 0.05f){ float ang = r1 * 6.2831853f; dir[0] = cosf(ang); dir[1] = 0.5f; dir[2] = sinf(ang); dl = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]); }
+          		float sp = (4.0f + r2 * 7.0f) * spd;
+          		d->vel[0] = dir[0] / dl * sp; d->vel[1] = dir[1] / dl * sp * 0.5f + (3.0f + r3 * 6.0f) * spd; d->vel[2] = dir[2] / dl * sp;
+          		for(int q = 0; q < 3; q++){ float rr = (float)rand() / (float)RAND_MAX; d->w[q] = (rr - 0.5f) * 16.0f; }
+          		d->rad = std::max(0.08f, std::min(1.5f, rad * 0.35f));
+          		d->age = 0.0f;
+          		d->life = 4.0f + (float)rand() / (float)RAND_MAX * 2.5f;
+          		d->mo.Configure(MT->texture, pm, d->R, d->pos, flags, 1.0f, pm->BndRad, MT->type_lodbias);
+          		d->mo.SoftAlpha = false;
+          		debris.push_back(d);
+          	}
+          }
+          //Moves the chunks (gravity, bounce on the ground, a short while at rest, then they sink away) and draws them.
+          void EntityBuilding::ShatterStep(){
+          	EntityMeshType *MT = (EntityMeshType*)TypePtr;
+          	float dt = std::max(0.0f, std::min(0.05f, VW->FrameFrac()));
+          	Vec3 g;
+          	CopyVec3(VW->gravity, g);
+          	if(LengthVec3(g) < 0.1f){ g[0] = 0.0f; g[1] = -9.81f; g[2] = 0.0f; }
+          	int flags = MT->type_rendflags & ~MESH_SCALE_MATRIX;
+          	for(size_t i = 0; i < debris.size(); i++){
+          		Debris *d = debris[i];
+          		if(!d || d->age >= d->life) continue;
+          		d->age += dt;
+          		ScaleAddVec3(g, dt, d->vel);
+          		ScaleAddVec3(d->vel, dt, d->pos);
+          		for(int k = 0; k < 3; k++){	//Spin the body axes.
+          			Vec3 cr;
+          			CrossVec3(d->w, d->R[k], cr);
+          			ScaleAddVec3(cr, dt, d->R[k]);
+          		}
+          		NormVec3(d->R[1]);
+          		{ float dd = DotVec3(d->R[0], d->R[1]); ScaleAddVec3(d->R[1], -dd, d->R[0]); NormVec3(d->R[0]); }
+          		{ float d0 = DotVec3(d->R[2], d->R[0]), d1 = DotVec3(d->R[2], d->R[1]); ScaleAddVec3(d->R[0], -d0, d->R[2]); ScaleAddVec3(d->R[1], -d1, d->R[2]); NormVec3(d->R[2]); }
+          		float gh = VW->Map.FGetI(d->pos[0], -d->pos[2]);
+          		if(d->pos[1] - d->rad < gh){
+          			d->pos[1] = gh + d->rad;
+          			if(d->vel[1] < 0.0f){
+          				d->vel[1] = -d->vel[1] * 0.35f;
+          				if(d->vel[1] < 1.5f) d->vel[1] = 0.0f;
+          				d->vel[0] *= 0.65f; d->vel[2] *= 0.65f;
+          				ScaleVec3(d->w, 0.6f);
+          			}else{
+          				float fr = std::max(0.0f, 1.0f - 6.0f * dt);
+          				d->vel[0] *= fr; d->vel[2] *= fr;
+          				ScaleVec3(d->w, fr);
+          			}
+          		}
+          		float sinkf = (d->age - (d->life - 1.2f)) / 1.2f;	//Sinks into the ground at the end.
+          		float dpos[3] = {d->pos[0], d->pos[1], d->pos[2]};
+          		if(sinkf > 0.0f){
+          			if(sinkf >= 1.0f) continue;
+          			dpos[1] -= sinkf * (d->rad * 2.5f + 0.2f);
+          		}
+          		d->mo.Configure(MT->texture, d->m, d->R, dpos, flags, 1.0f, d->m->BndRad, MT->type_lodbias);
+          		d->mo.SoftAlpha = false;
+          		VW->PolyRend->AddSolidObject(&d->mo);
+          	}
+          }
+          '''
+          s = once(s, "void EntityBuilding::Smoke(float x, float y, float z, int n, float sz, float life){\n", new_funcs + "void EntityBuilding::Smoke(float x, float y, float z, int n, float sz, float life){\n", "new functions")
+
+          # Hit: more smoke and the shatter
+          s = once(s, "		float h = TP->mesh ? TP->mesh->BndMax[1] : 6.0f;\n", "		float h = TP->mesh ? TP->mesh->BndMax[1] : 6.0f;\n		float sk, ss, sl;\n		TMBldgSmoke(sk, ss, sl);\n", "Hit smoke multipliers")
+          s = once(s, "Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 7, 2.0f, 1.5f);\n			}\n		}\n",
+          """Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, (int)(7.0f * sk + 0.5f), 2.0f * ss, 1.5f * sl);
+          			}
+          			if(g_bldgSmoke > 1.0f){	//A dust cloud rolling out along the ground.
+          				for(int i = 0; i < 16; i++){
+          					float rx = (float)rand() / (float)RAND_MAX, rz = (float)rand() / (float)RAND_MAX;
+          					Smoke(Position[0] + TP->mesh->BndMin[0] + (TP->mesh->BndMax[0] - TP->mesh->BndMin[0]) * rx, Position[1] + 0.3f,
+          						Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, (int)(4.0f * sk + 0.5f), 3.0f * ss, 2.0f * sl);
+          				}
+          			}
+          		}
+          		if(g_bldgShatter && (TP->type_shatter > 0 || (TP->type_shatter < 0 && !TP->type_sink))){	//Blows apart into chunks of its own triangles.
+          			Shatter(this, colpnt);
+          			for(int i = 0; i < nparts; i++){
+          				EntityBase *pb = VW->GetEntity(parts[i]);
+          				if(pb){ Shatter((EntityMesh*)pb, colpnt); pb->Remove(); }
+          				parts[i] = 0;
+          			}
+          			if(!debris.empty()){ nparts = 0; shattered = true; }
+          		}
+          """, "Hit burst")
+          # Think
+          s = once(s, "	}else{\n		if(!TP->type_sink){	//Small things (walls) just blow up and are gone.\n", """	}else{
+          		if(shattered){	//Only the flying chunks are left.
+          			ShatterStep();
+          			bool alive = false;
+          			for(size_t di = 0; di < debris.size(); di++) if(debris[di] && debris[di]->age < debris[di]->life) alive = true;
+          			if(!alive){ Remove(); return false; }
+          			return true;
+          		}
+          		if(!TP->type_sink){	//Small things (walls) just blow up and are gone.
+          """, "Think shatter")
+          s = once(s, "				starty + 0.5f,\n				Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, 5, 2.0f, 1.3f);",
+          "				starty + 0.5f,\n				Position[2] + TP->mesh->BndMin[2] + (TP->mesh->BndMax[2] - TP->mesh->BndMin[2]) * rz, (int)(5.0f * csk + 0.5f), 2.0f * css, 1.3f * csl);", "sinking smoke")
+          s = once(s, "		sinktimer += VW->FrameFrac();\n", "		float csk, css, csl;\n		TMBldgSmoke(csk, css, csl);\n		sinktimer += VW->FrameFrac();\n", "sink multipliers")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
