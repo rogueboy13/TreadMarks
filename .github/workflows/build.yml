@@ -7557,7 +7557,7 @@ jobs:
           	std::vector<float> gs;
           	int curStamp;
           	std::vector<int> badcell, badtill;
-          	TMNavGrid(){ w = h = 0; epoch = -1; lastNow = 0; cs = 3.0f; sig = 0.0f; curStamp = 0; active = false; sOwner = -1; resOwner = -1; resStatus = 3; sExp = sMax = 0; }
+          	TMNavGrid(){ w = h = 0; epoch = -1; lastNow = 0; cs = 3.0f; sig = 0.0f; curStamp = 0; active = false; sOwner = -1; sExp = sMax = 0; stBegin = stFound = stFail = stLost = 0; }
           	static float Ground(float x, float z){ return TMNAV_GROUND(x, z); }
           	void Refresh(int now){
           		if(now == lastNow && w > 0) return;
@@ -7566,7 +7566,7 @@ jobs:
           		int nw = (int)(mw / c), nh = (int)(mh / c);
           		float s = Ground(mw * 0.31f, -mh * 0.27f) + Ground(mw * 0.63f, -mh * 0.71f) * 2.0f + Ground(mw * 0.87f, -mh * 0.13f) * 3.0f;
           		bool reset = false;
-          		if(nw != w || nh != h || c != cs || fabsf(s - sig) > 0.01f){
+          		if(nw != w || nh != h || c != cs || fabsf(s - sig) > 3.0f){
           			w = nw; h = nh; cs = c; sig = s;
           			size_t n = (size_t)w * h;
           			st.assign(n, 0); slp.assign(n, 0); ek.assign(n, 0); eb.assign(n, 0);
@@ -7688,24 +7688,35 @@ jobs:
           	typedef std::pair<float, int> QE;
           	std::priority_queue<QE, std::vector<QE>, std::greater<QE> > open;
           	bool active; int sOwner, sStart, sGoal, sGx, sGy, sExp, sMax; bool sExact; float sBx, sBz;
-          	int resOwner, resStatus; std::vector<float> resPath;
+          	struct Res{ int owner, status, born; std::vector<float> path; };
+          	std::vector<Res> results;	//Finished searches waiting to be picked up by their bot.
+          	int stBegin, stFound, stFail, stLost;
+          	void Push(int owner, int status, const std::vector<float> &path){
+          		for(size_t i = 0; i < results.size();){ if(results[i].owner == owner || results[i].born < lastNow - 5000) results.erase(results.begin() + i); else i++; }
+          		if(results.size() >= 100) results.erase(results.begin());
+          		Res r; r.owner = owner; r.status = status; r.born = lastNow; r.path = path;
+          		results.push_back(r);
+          		if(status == 1) stFound++; else stFail++;
+          	}
           	void Abort(){ active = false; while(!open.empty()) open.pop(); }
           	bool SearchBegin(int owner, const float *a, const float *b, int maxExp){
           		if(active && sOwner != owner) return false;	//Busy with another bot: ask again shortly.
           		Abort();
-          		resOwner = owner; resStatus = 2; resPath.clear();
+          		stBegin++;
+          		for(size_t i = 0; i < results.size(); i++) if(results[i].owner == owner){ results.erase(results.begin() + i); break; }
+          		std::vector<float> none;
           		int sx = (int)floorf(a[0] / cs), sy = (int)floorf(-a[2] / cs), gx = (int)floorf(b[0] / cs), gy = (int)floorf(-b[2] / cs);
-          		if(!Inside(sx, sy) || !Inside(gx, gy)) return true;
+          		if(!Inside(sx, sy) || !Inside(gx, gy)){ Push(owner, 2, none); return true; }
           		int s2x, s2y, g2x, g2y;
-          		if(!NearestFree(sx, sy, 3, &s2x, &s2y)) return true;
-          		if(!NearestFree(gx, gy, 6, &g2x, &g2y)) return true;
+          		if(!NearestFree(sx, sy, 3, &s2x, &s2y)){ Push(owner, 2, none); return true; }
+          		if(!NearestFree(gx, gy, 6, &g2x, &g2y)){ Push(owner, 2, none); return true; }
           		sExact = (g2x == gx && g2y == gy);
           		sStart = s2y * w + s2x; sGoal = g2y * w + g2x; sGx = g2x; sGy = g2y; sBx = b[0]; sBz = b[2];
-          		if(sStart == sGoal){ resStatus = 1; resPath.push_back(b[0]); resPath.push_back(b[2]); return true; }
+          		if(sStart == sGoal){ std::vector<float> one; one.push_back(b[0]); one.push_back(b[2]); Push(owner, 1, one); return true; }
           		curStamp++;
           		stamp[sStart] = curStamp; gs[sStart] = 0.0f; parent[sStart] = -1;
           		open.push(QE(0.0f, sStart));
-          		active = true; sOwner = owner; sExp = 0; sMax = maxExp; resStatus = 0;
+          		active = true; sOwner = owner; sExp = 0; sMax = maxExp;
           		return true;
           	}
           	void Pump(int budget){
@@ -7722,7 +7733,7 @@ jobs:
           			float hd = (float)std::min(abs(cx - sGx), abs(cy - sGy));
           			if(top.first > g + (hh - 0.586f * hd) * cs + 0.01f) continue;	//An older queue entry for a cell that got cheaper.
           			if(c == sGoal){
-          				resPath.clear();
+          				std::vector<float> resPath;
           				std::vector<int> rev;
           				for(int q = sGoal; q != -1 && q != sStart; q = parent[q]) rev.push_back(q);
           				for(int i = (int)rev.size() - 1; i >= 0; i--){
@@ -7731,10 +7742,10 @@ jobs:
           					resPath.push_back(p[0]); resPath.push_back(p[2]);
           				}
           				if(sExact && !resPath.empty()){ resPath[resPath.size() - 2] = sBx; resPath[resPath.size() - 1] = sBz; }
-          				resStatus = 1; Abort(); return;
+          				int ow = sOwner; Abort(); Push(ow, 1, resPath); return;
           			}
           			done++;
-          			if(++sExp > sMax){ resStatus = 2; Abort(); return; }
+          			if(++sExp > sMax){ int ow = sOwner; std::vector<float> none; Abort(); Push(ow, 2, none); return; }
           			for(int k = 0; k < 8; k++){
           				int nx = cx + dx[k], ny = cy + dy[k];
           				if(Blocked(nx, ny)) continue;
@@ -7752,19 +7763,24 @@ jobs:
           				open.push(QE(ng + (ddx + ddy - 0.586f * std::min(ddx, ddy)) * cs, n));
           			}
           		}
-          		if(open.empty()){ resStatus = 2; Abort(); }
+          		if(open.empty()){ int ow = sOwner; std::vector<float> none; Abort(); Push(ow, 2, none); }
           	}
           	//0 = still searching, 1 = found (out filled), 2 = no way, 3 = nothing pending for this owner.
           	int TakeResult(int owner, std::vector<float> &out){
           		if(active && sOwner == owner) return 0;
-          		if(resOwner == owner && (resStatus == 1 || resStatus == 2)){
-          			int r = resStatus; resStatus = 3; resOwner = -1;
-          			if(r == 1) out.swap(resPath);
+          		for(size_t i = 0; i < results.size(); i++) if(results[i].owner == owner){
+          			int r = results[i].status;
+          			if(r == 1) out.swap(results[i].path);
+          			results.erase(results.begin() + i);
           			return r;
           		}
+          		stLost++;
           		return 3;
           	}
-          	void Cancel(int owner){ if(active && sOwner == owner) Abort(); if(resOwner == owner) resOwner = -1; }
+          	void Cancel(int owner){
+          		if(active && sOwner == owner) Abort();
+          		for(size_t i = 0; i < results.size(); i++) if(results[i].owner == owner){ results.erase(results.begin() + i); break; }
+          	}
           	bool Find(const float *a, const float *b, std::vector<float> &out, int maxExp){	//All at once (for tests).
           		out.clear();
           		Abort();
@@ -7934,7 +7950,7 @@ jobs:
           			int ow = 0;
           			int sq = ShellActive() ? (ShellQuery(a, b, hit, &ow) ? 1 : 0) : -1;
           			char lb[400];
-          			sprintf(lb, "BotDebug: tank %d at %.0f %.0f dist %.0f wallActive %d shellActive %d shellHit %d wallSeg %d los %d fire %d navPts %d wait %d fail %d applied %d force %d\n", (int)ThisTank->GID, a[0], a[2], DistVec3(a, b), WallActive() ? 1 : 0, ShellActive() ? 1 : 0, sq, WallBlockSegment(a, b, 0.5f) ? 1 : 0, CheckLineOfSight(te) ? 1 : 0, ThisTank->Fire ? 1 : 0, (int)navPts.size() / 2, navWait ? 1 : 0, navFailTimer, navApplied ? 1 : 0, navForceTimer);
+          			sprintf(lb, "BotDebug: tank %d at %.0f %.0f dist %.0f wallActive %d shellActive %d shellHit %d wallSeg %d los %d fire %d navPts %d wait %d fail %d applied %d force %d searches %d found %d failed %d lost %d\n", (int)ThisTank->GID, a[0], a[2], DistVec3(a, b), WallActive() ? 1 : 0, ShellActive() ? 1 : 0, sq, WallBlockSegment(a, b, 0.5f) ? 1 : 0, CheckLineOfSight(te) ? 1 : 0, ThisTank->Fire ? 1 : 0, (int)navPts.size() / 2, navWait ? 1 : 0, navFailTimer, navApplied ? 1 : 0, navForceTimer, g_nav.stBegin, g_nav.stFound, g_nav.stFail, g_nav.stLost);
           			OutputDebugLog(lb, 0);
           		}
           	}
