@@ -7791,17 +7791,17 @@ jobs:
 
           p = "src/game/Terrain.cpp"
           s, crlf = load(p)
-          s = once(s, "int g_bldgShatter = 1;\n", "int g_bldgShatter = 1;\nint g_botPathfind = 1, g_botRoam = 1;	//Bots find their way round walls (A* on a grid) / roam when there is nothing to chase.\nfloat g_botNavCell = 3.0f;	//Size of a navigation cell in world units.\n", "nav globals")
+          s = once(s, "int g_bldgShatter = 1;\n", "int g_bldgShatter = 1;\nint g_botPathfind = 1, g_botRoam = 1, g_botDebug = 0;	//Bots find their way round walls (A* on a grid) / roam when there is nothing to chase.\nfloat g_botNavCell = 3.0f;	//Size of a navigation cell in world units.\n", "nav globals")
           save(p, s, crlf)
 
           p = "src/game/TankGame.cpp"
           s, crlf = load(p)
-          s = once(s, "		if(cfg.FindKey(\"BuildingShatter\")) cfg.GetIntVal(&g_bldgShatter);\n", "		if(cfg.FindKey(\"BuildingShatter\")) cfg.GetIntVal(&g_bldgShatter);\n		if(cfg.FindKey(\"BotPathfind\")) cfg.GetIntVal(&g_botPathfind);\n		if(cfg.FindKey(\"BotRoam\")) cfg.GetIntVal(&g_botRoam);\n		if(cfg.FindKey(\"BotNavCell\")) cfg.GetFloatVal(&g_botNavCell);\n", "nav config")
+          s = once(s, "		if(cfg.FindKey(\"BuildingShatter\")) cfg.GetIntVal(&g_bldgShatter);\n", "		if(cfg.FindKey(\"BuildingShatter\")) cfg.GetIntVal(&g_bldgShatter);\n		if(cfg.FindKey(\"BotPathfind\")) cfg.GetIntVal(&g_botPathfind);\n		if(cfg.FindKey(\"BotRoam\")) cfg.GetIntVal(&g_botRoam);\n		if(cfg.FindKey(\"BotDebug\")) cfg.GetIntVal(&g_botDebug);\n		if(cfg.FindKey(\"BotNavCell\")) cfg.GetFloatVal(&g_botNavCell);\n", "nav config")
           save(p, s, crlf)
 
           p = "src/game/Terrain.h"
           s, crlf = load(p)
-          s = once(s, "extern int g_bldgShatter;\t//Walls shatter into chunks.\n", "extern int g_bldgShatter;\t//Walls shatter into chunks.\nextern int g_botPathfind, g_botRoam;\nextern float g_botNavCell;\n", "nav externs")
+          s = once(s, "extern int g_bldgShatter;\t//Walls shatter into chunks.\n", "extern int g_bldgShatter;\t//Walls shatter into chunks.\nextern int g_botPathfind, g_botRoam, g_botDebug;\nextern float g_botNavCell;\n", "nav externs")
           save(p, s, crlf)
 
           p = "src/game/TankAI.h"
@@ -7812,7 +7812,7 @@ jobs:
 
           p = "src/game/TankAI.cpp"
           s, crlf = load(p)
-          s = once(s, '#include "EntityTank.h"\n', '#include "EntityTank.h"\n#define TMNAV_GROUND(x, z) (CTankGame::Get().GetVW()->Map.FGetI((x), -(z)))\n#define TMNAV_MAPW() (CTankGame::Get().GetVW()->Map.Width())\n#define TMNAV_MAPH() (CTankGame::Get().GetVW()->Map.Height())\n#include "TMNav.h"\nstatic TMNavGrid g_nav;\n', "nav include")
+          s = once(s, '#include "EntityTank.h"\n', '#include "EntityTank.h"\n#define TMNAV_GROUND(x, z) (CTankGame::Get().GetVW()->Map.FGetI((x), -(z)))\n#define TMNAV_MAPW() (CTankGame::Get().GetVW()->Map.Width())\n#define TMNAV_MAPH() (CTankGame::Get().GetVW()->Map.Height())\n#include "TMNav.h"\nstatic TMNavGrid g_nav;\nvoid OutputDebugLog(const char *text, int dgblevel);\n', "nav include")
           s = once(s, "	roleTimer = 0; roleCached = false;\n", "	roleTimer = 0; roleCached = false;\n	navIdx = 0; navTimer = navFailTimer = navForceTimer = roamTimer = roamCool = 0; roamHas = false; navWait = navApplied = false; navThink = 0;\n	navT[0] = navT[1] = navT[2] = navT2[0] = navT2[1] = navT2[2] = navPend[0] = navPend[1] = navPend[2] = 0.0f;\n	navGoal[0] = navGoal[1] = navGoal[2] = 0.0f; roamGoal[0] = roamGoal[1] = roamGoal[2] = 0.0f;\n", "ai ctor")
           s = once(s, "	iAccumThinkInterval += msSinceLastThink;\n", "	iAccumThinkInterval += msSinceLastThink;\n	{	//Path searches run a slice per frame (shared by all bots).\n		static int pumpNow = -1;\n		int pn = (int)CTankGame::Get().GetVW()->Time();\n		if(pn != pumpNow){ pumpNow = pn; g_nav.Refresh(pn); g_nav.Pump(2000); }\n	}\n", "ai pump")
           s = once(s, "		backoffTimer = std::max(0, backoffTimer - ms);\n", "		backoffTimer = std::max(0, backoffTimer - ms);\n		navTimer -= ms; navThink -= ms; roamTimer -= ms; navFailTimer = std::max(0, navFailTimer - ms); navForceTimer = std::max(0, navForceTimer - ms); roamCool = std::max(0, roamCool - ms);\n", "ai timers")
@@ -7923,6 +7923,24 @@ jobs:
           s, crlf = load(p)
           s = once(s, "static bool AIWall(const float *p, float heading, float dist){\n\tfloat sx = sinf(heading), sz = cosf(heading);\n", "static bool AIWall(const float *p, float heading, float dist){\n\tfloat sx = sinf(heading), sz = cosf(heading);\n\tif(WallActive()) for(int k = -1; k <= 1; k++){	//Triangle walls: three lines side by side, the width of a tank.\n\t\tfloat a[3] = {p[0] + sz * 1.8f * k, p[1] + 0.8f, p[2] - sx * 1.8f * k}, b[3] = {a[0] + sx * dist, a[1], a[2] + sz * dist};\n\t\tif(WallBlockSegment(a, b, 1.0f)) return true;\n\t}\n", "ai triangle wall")
           s = once(s, "\treturn true;\n}\n\nbool CTankAI::CheckFire()", "\tif(ShellActive()){	//A triangle wall between the two tanks: no shot.\n\t\tfloat a[3] = {ThisTank->Position[0], ThisTank->Position[1] + 1.0f, ThisTank->Position[2]}, b[3] = {Enemy->Position[0], Enemy->Position[1] + 1.0f, Enemy->Position[2]}, hit[3];\n\t\tint ow;\n\t\tif(ShellQuery(a, b, hit, &ow)) return false;\n\t}\n\treturn true;\n}\n\nbool CTankAI::CheckFire()", "ai los triangle")
+          DBG_NEW = r'''	ThisTank->Fire = CheckFire(); ThisTank->Fire2 = ThisTank->Fire;
+          	if(g_botDebug){	//BotDebug = 1 in config.cfg: a line in tank.log every 0.4 s about one bot, to see what it knows about walls.
+          		static int nextAt = 0, lines = 0;
+          		int now = (int)CTankGame::Get().GetVW()->Time();
+          		EntityBase *te = CTankGame::Get().GetVW()->GetEntity(ThisTank->targetent);
+          		if(now >= nextAt && lines < 500 && te){
+          			nextAt = now + 400; lines++;
+          			float a[3] = {ThisTank->Position[0], ThisTank->Position[1] + 1.0f, ThisTank->Position[2]}, b[3] = {te->Position[0], te->Position[1] + 1.0f, te->Position[2]}, hit[3];
+          			int ow = 0;
+          			int sq = ShellActive() ? (ShellQuery(a, b, hit, &ow) ? 1 : 0) : -1;
+          			char lb[400];
+          			sprintf(lb, "BotDebug: tank %d at %.0f %.0f dist %.0f wallActive %d shellActive %d shellHit %d wallSeg %d los %d fire %d navPts %d wait %d fail %d applied %d force %d\n", (int)ThisTank->GID, a[0], a[2], DistVec3(a, b), WallActive() ? 1 : 0, ShellActive() ? 1 : 0, sq, WallBlockSegment(a, b, 0.5f) ? 1 : 0, CheckLineOfSight(te) ? 1 : 0, ThisTank->Fire ? 1 : 0, (int)navPts.size() / 2, navWait ? 1 : 0, navFailTimer, navApplied ? 1 : 0, navForceTimer);
+          			OutputDebugLog(lb, 0);
+          		}
+          	}
+          }'''
+          s = once(s, "\tThisTank->Fire = CheckFire(); ThisTank->Fire2 = ThisTank->Fire;\n}", DBG_NEW, "ai debug")
+
           save(p, s, crlf)
 
           p = "src/game/EntityRacetank.cpp"
