@@ -7198,6 +7198,153 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Tank categories and selection tabs
+        shell: bash
+        run: |
+          # Tank categories: every tank is Turretless (fixedgun), Regular or Machine Gun. The tank selection screen gets All / Turretless / Regular / Machine Gun tabs instead of "Your Treads", and the map selection "Steel / Liquid" button limits tanks by these categories.
+          # A tank .ent can say category = turretless / regular / machinegun. Without it: fixedgun = 1 is turretless, ReloadTime 0.8 or less is machine gun, anything else regular.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/TankGame.h"
+          s, crlf = load(p)
+          s = once(s, "	int liquid;\n};\n", "	int liquid;\n	int cat;	//0 regular, 1 turretless, 2 machine gun.\n};\n//Is a tank of category cat allowed by the tank limit (0 all, 1 turretless, 2 regular, 3 machine gun)?\ninline bool TMTankAllowed(int limit, int cat){ if(limit <= 0) return true; return limit == 1 ? cat == 1 : (limit == 2 ? cat == 0 : cat == 2); }\n", "TankInfo")
+          s = once(s, "int LimitTankTypes;	//All, Steel, Liquid.", "int LimitTankTypes;	//All, Turretless, Regular, Machine Gun.", "limit comment")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, "			else TankTypes[NumTankTypes].liquid = 0;\n", "			else TankTypes[NumTankTypes].liquid = 0;\n			TankTypes[NumTankTypes].cat = et->InterrogateInt(\"category\");\n", "load category")
+          s = once(s, "		if(GameSettings.LimitTankTypes == 0 || (GameSettings.LimitTankTypes == 1 && TankTypes[r].liquid == 0) ||\n			(GameSettings.LimitTankTypes > 1 && TankTypes[r].liquid) ){	//Now obay limit types rules.\n", "		if(TMTankAllowed(GameSettings.LimitTankTypes, TankTypes[r].cat)){	//Now obay limit types rules.\n", "RandTankType")
+          s = once(s, "			if(!(GameSettings.LimitTankTypes == 0 || (GameSettings.LimitTankTypes == 1 && TankTypes[i].liquid == 0) || (GameSettings.LimitTankTypes > 1 && TankTypes[i].liquid))) continue;\n", "			if(!TMTankAllowed(GameSettings.LimitTankTypes, TankTypes[i].cat)) continue;\n", "RandTankTypeWithSkin")
+          s = once(s, "GameSettings.LimitTankTypes = TMrandom() % 3;", "GameSettings.LimitTankTypes = TMrandom() % 4;", "demo limit")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "	int numskins;\n", "	int numskins;\n	int type_category;	//-1 = work it out, 0 regular, 1 turretless, 2 machine gun (key: category).\n", "type_category")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "	type_fixedgun = 0;\n", "	type_fixedgun = 0;\n	type_category = -1;\n", "category default")
+          s = once(s, 'if(cfg->FindKey("ammomax")) cfg->GetIntVal(&type_ammomax); if(cfg->FindKey("fixedgun"))', 'if(cfg->FindKey("category")){ CStr cs; cfg->GetStringVal(cs); if(CmpLower(cs.get(), "turretless") || CmpLower(cs.get(), "fixedgun")) type_category = 1; else if(CmpLower(cs.get(), "machinegun") || CmpLower(cs.get(), "mg")) type_category = 2; else if(CmpLower(cs.get(), "regular") || CmpLower(cs.get(), "normal")) type_category = 0; } if(cfg->FindKey("ammomax")) cfg->GetIntVal(&type_ammomax); if(cfg->FindKey("fixedgun"))', "category key")
+          s = once(s, '	if(thing && CmpLower(thing, "numskins")) return numskins;\n', '	if(thing && CmpLower(thing, "numskins")) return numskins;\n	if(thing && CmpLower(thing, "category")){	//0 regular, 1 turretless, 2 machine gun.\n		if(type_category >= 0) return type_category;\n		if(type_fixedgun) return 1;\n		return (reloadtime <= 0.8f) ? 2 : 0;\n	}\n', "interrogate")
+          save(p, s, crlf)
+
+          p = "src/game/TankGUI.h"
+          s, crlf = load(p)
+          s = once(s, "	BID_Tank,\n", "	BID_Tank,\n	BID_TankFilter0, BID_TankFilter1, BID_TankFilter2, BID_TankFilter3,\n", "BID enum")
+          save(p, s, crlf)
+
+          p = "src/game/TankGUI.cpp"
+          s, crlf = load(p)
+          s = once(s, "if(CTankGame::Get().GetSettings()->LimitTankTypes < 0) CTankGame::Get().GetSettings()->LimitTankTypes = 2; break; }", "if(CTankGame::Get().GetSettings()->LimitTankTypes < 0) CTankGame::Get().GetSettings()->LimitTankTypes = 3; break; }", "limit right click")
+          s = once(s, "if(CTankGame::Get().GetSettings()->LimitTankTypes > 2) CTankGame::Get().GetSettings()->LimitTankTypes = 0;	//All, Steel, Liquid.", "if(CTankGame::Get().GetSettings()->LimitTankTypes > 3) CTankGame::Get().GetSettings()->LimitTankTypes = 0;	//All, Turretless, Regular, Machine Gun.", "limit cycle")
+          old = """		if (CTankGame::Get().GetSettings()->LimitTankTypes == 0) {
+          			GuiEnt("guibutton", "button1", CVec3(.55, .50, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1),
+          				Text.Get(TEXT_MAPTANKALL), BID_LimitTypes, false, 0, 0);
+          		} else if (CTankGame::Get().GetSettings()->LimitTankTypes == 1) {
+          			GuiEnt("guibutton", "button1", CVec3(.55, .50, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1),
+          				Text.Get(TEXT_MAPTANKSTEEL), BID_LimitTypes, false, 0, 0);
+          		} else {
+          			GuiEnt("guibutton", "button1", CVec3(.55, .50, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1),
+          				Text.Get(TEXT_MAPTANKLIQUID), BID_LimitTypes, false, 0, 0);
+          		}
+          """
+          new = """		static const char *limitnames[4] = {"Tanks: All", "Tanks: Turretless", "Tanks: Regular", "Tanks: Machine Gun"};
+          		int lim = CLAMP(CTankGame::Get().GetSettings()->LimitTankTypes, 0, 3);
+          		GuiEnt("guibutton", "button1", CVec3(.55, .50, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1),
+          			limitnames[lim], BID_LimitTypes, false, 0, 0);
+          """
+          s = once(s, old, new, "map tank limit button")
+          helpers = """//Tank selection tabs: 0 All, 1 Turretless, 2 Regular, 3 Machine Gun.
+          static int g_tankFilter = 0;
+          static const char *g_tankFilterNames[4] = {"All", "Turretless", "Regular", "Machine Gun"};
+          static int TankFilterList(int *idx){	//Indices (into the tank types) of the tanks the current tab shows.
+          	CTankGame &tg = CTankGame::Get();
+          	int n = 0;
+          	for(int i = 0; i < tg.GetNumTankTypes(); i++) if(TMTankAllowed(g_tankFilter, tg.GetTankType(i).cat)) idx[n++] = i;
+          	return n;
+          }
+          static void TankFilterRefit(){	//After a tab change: if the chosen tank is not on the tab, pick its first tank.
+          	CTankGame &tg = CTankGame::Get();
+          	int tfi[MaxTankTypes];
+          	int n = TankFilterList(tfi);
+          	if(n < 1) return;
+          	for(int k = 0; k < n; k++) if(tg.GetTankType(tfi[k]).type == tg.GetSettings()->TankType) return;
+          	tg.GetSettings()->TankType = tg.GetTankType(tfi[0]).type;
+          	tg.GetSettings()->TankSkin = 0;
+          	ClientInfoSendNeeded = true;
+          }
+          void DoTankSelect()
+          {"""
+          s = once(s, "void DoTankSelect()\n{", helpers, "tank select helpers")
+          s = once(s, """	case BID_Tank :
+          		if(e){
+          			int i = e->QueryInt(ATT_LISTBOX_SELECTION);
+          			CTankGame::Get().GetSettings()->TankType = CTankGame::Get().GetTankType(i).type; CTankGame::Get().GetSettings()->TankSkin = 0;""", """	case BID_TankFilter0: g_tankFilter = 0; TankFilterRefit(); break;
+          	case BID_TankFilter1: g_tankFilter = 1; TankFilterRefit(); break;
+          	case BID_TankFilter2: g_tankFilter = 2; TankFilterRefit(); break;
+          	case BID_TankFilter3: g_tankFilter = 3; TankFilterRefit(); break;
+          	case BID_Tank :
+          		if(e){
+          			int tfi[MaxTankTypes];
+          			int tfn = TankFilterList(tfi);
+          			int i = e->QueryInt(ATT_LISTBOX_SELECTION);
+          			if(i < 0 || i >= tfn) break;
+          			i = tfi[i];
+          			CTankGame::Get().GetSettings()->TankType = CTankGame::Get().GetTankType(i).type; CTankGame::Get().GetSettings()->TankSkin = 0;""", "BID_Tank handler")
+          s = once(s, """	GuiEnt("guibutton", "title1", CVec3(.025, .14, 0), CVec3(.025, .05, 0), CVec3(1, 1, 1),
+          		Text.Get(TEXT_TANKTREADS), BID_None);
+          """, """	{	//Tabs in place of "Your Treads": All / Turretless / Regular / Machine Gun.
+          		float tx = .025f, tcw = .025f * TMGuiScaleX;
+          		for(int t = 0; t < 4; t++){
+          			GuiEnt("guibutton", "button1", CVec3(tx, .14, 0), CVec3(.025, .05, 0), (t == g_tankFilter) ? CVec3(1.0f, 0.9f, 0.2f) : CVec3(1, 1, 1),
+          				g_tankFilterNames[t], BID_TankFilter0 + t, false, 0, 0);
+          			tx += ((float)strlen(g_tankFilterNames[t]) + 1.5f) * tcw;
+          		}
+          	}
+          """, "tabs")
+          s = once(s, """		int sel = 0;
+          		for(int i = 0; i < CTankGame::Get().GetNumTankTypes(); i++){
+          			e->SetString(ATT_LISTBOX_NEWENTRY, CTankGame::Get().GetTankType(i).title);
+          			if(CTankGame::Get().GetTankType(i).type == CTankGame::Get().GetSettings()->TankType){
+          				e->SetInt(ATT_LISTBOX_SELECTION, i);
+          				sel = 1;
+          			}
+          		}
+          		if(sel == 0)
+          			CTankGame::Get().GetSettings()->TankType = CTankGame::Get().GetTankType(0).type;
+          """, """		int sel = 0;
+          		int tfi[MaxTankTypes];
+          		int tfn = TankFilterList(tfi);
+          		for(int k = 0; k < tfn; k++){
+          			int i = tfi[k];
+          			e->SetString(ATT_LISTBOX_NEWENTRY, CTankGame::Get().GetTankType(i).title);
+          			if(CTankGame::Get().GetTankType(i).type == CTankGame::Get().GetSettings()->TankType){
+          				e->SetInt(ATT_LISTBOX_SELECTION, k);
+          				sel = 1;
+          			}
+          		}
+          		if(sel == 0 && g_tankFilter == 0)
+          			CTankGame::Get().GetSettings()->TankType = CTankGame::Get().GetTankType(0).type;
+          """, "tank list")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
