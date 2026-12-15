@@ -6861,40 +6861,35 @@ jobs:
           s = once(s, '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n', '		if(cfg.FindKey("MarkerDistance")) cfg.GetFloatVal(&g_markerDist);\n		if(cfg.FindKey("BuildingSmoke")) cfg.GetFloatVal(&g_bldgSmoke);\n		if(cfg.FindKey("BuildingShatter")) cfg.GetIntVal(&g_bldgShatter);\n', "config keys")
           save(p, s, crlf)
 
-          p = "src/game/EntityTank.h"
-          s, crlf = load(p)
-          s = once(s, "	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...\n", "	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...\n	int type_shatter;	//1 = blows apart into chunks when destroyed, 0 = not, -1 = only if it does not sink.\n	int type_shatterpieces;	//Most chunks it breaks into.\n", "type fields")
-          s = once(s, "	std::vector<int> wcells;	//Map cells this building made into wall cells (pairs of column, row).\n", """	std::vector<int> wcells;	//Map cells this building made into wall cells (pairs of column, row).
-          	struct Debris{ Mesh *m; MeshObject mo; Vec3 pos, vel, w; Mat3 R; float rad, age, life; };
-          	std::vector<Debris*> debris;	//Chunks of a shattered building.
-          	bool shattered;
-          	void Shatter(EntityMesh *src, const float *from);
-          	void ShatterStep();
-          """, "building members")
-          save(p, s, crlf)
-
-          p = "src/game/EntityTank.cpp"
-          s, crlf = load(p)
-          s = once(s, '#include "EntityProp.h"\n', '#include "EntityProp.h"\nextern float g_bldgSmoke;\nextern int g_bldgShatter;\n', "externs")
-          s = once(s, '	type_deathexplo = "firebig";\n', '	type_deathexplo = "firebig";\n	type_shatter = -1;\n	type_shatterpieces = 24;\n', "type defaults")
-          s = once(s, '		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);\n', '		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);\n		if(cfg->FindKey("shatter")) cfg->GetIntVal(&type_shatter);\n		if(cfg->FindKey("shatterpieces")) cfg->GetIntVal(&type_shatterpieces);\n', "type keys")
-          s = once(s, "	for(int i = 0; i < 16; i++) parts[i] = 0;\n}\n", "	for(int i = 0; i < 16; i++) parts[i] = 0;\n	shattered = false;\n}\n", "ctor")
-          s = once(s, "EntityBuilding::~EntityBuilding(){\n", "EntityBuilding::~EntityBuilding(){\n	for(size_t di = 0; di < debris.size(); di++){ if(debris[di]){ delete debris[di]->m; delete debris[di]; } }\n	debris.clear();\n", "dtor")
-
-          new_funcs = r'''//Smoke multipliers for a falling building, from BuildingSmoke (1 = the old amount): how many puffs, how big, how long they last.
-          static void TMBldgSmoke(float &k, float &sz, float &life){
-          	float sm = std::max(0.0f, std::min(g_bldgSmoke, 6.0f));
-          	k = std::max(0.1f, 1.0f + (sm - 1.0f) * 0.6f);
-          	sz = std::max(0.3f, 1.0f + (sm - 1.0f) * 0.5f);
-          	life = std::max(0.3f, 1.0f + (sm - 1.0f) * 0.4f);
-          }
+          HDR = r'''#ifndef TMSHATTER_H
+          #define TMSHATTER_H
+          //Breaks a mesh into chunks made of its own triangles that fly apart, bounce and sink away. Used by buildings and props.
+          #include <vector>
+          #include <algorithm>
+          #include <cmath>
+          #include <cstring>
+          extern float g_bldgSmoke;
+          extern int g_bldgShatter;
+          struct TMDebris{ Mesh *m; MeshObject mo; ImageNode *tex; int flags; float lodbias; float pos[3], vel[3], w[3]; Mat3 R; float rad, age, life; };
+          class TMShatterSet{
+          public:
+          	std::vector<TMDebris*> list;
+          	TMShatterSet(){}
+          	~TMShatterSet(){ Clear(); }
+          	void Clear(){ for(size_t i = 0; i < list.size(); i++){ if(list[i]){ delete list[i]->m; delete list[i]; } } list.clear(); }
+          	bool Empty() const { return list.empty(); }
+          	void Add(EntityMesh *src, const float *from, int maxPieces);	//Chunks from src's mesh as it stands in the world; from = where it was hit.
+          	bool Step(VoxelWorld *VW);	//Moves and draws the chunks; false when none are left.
+          private:
+          	TMShatterSet(const TMShatterSet&);
+          	TMShatterSet &operator=(const TMShatterSet&);
+          };
           struct TMShTri{ float p[3][3]; float uv[3][2]; float vn[3][3]; unsigned char vc[3][3]; float pn[3]; float c[3]; };
           struct TMShCorner{ int idx; float u, v; unsigned char c[3]; };
           //Breaks the mesh of src (its triangles, as they stand in the world) into chunks that fly apart. from = where it was hit.
-          void EntityBuilding::Shatter(EntityMesh *src, const float *from){
+          inline void TMShatterSet::Add(EntityMesh *src, const float *from, int maxPieces){
           	if(!src) return;
           	EntityMeshType *MT = (EntityMeshType*)src->TypePtr;
-          	EntityBuildingType *TP = (EntityBuildingType*)TypePtr;
           	Mesh *sm = MT ? MT->mesh : NULL;
           	if(!sm || sm->nPoly < 1 || sm->nVertex < 3 || !sm->Poly || !sm->Vertex) return;
           	MeshObject &mo0 = src->meshobj;
@@ -6943,7 +6938,7 @@ jobs:
           	int nt = (int)tris.size();
           	if(nt < 1) return;
           	//Pick chunk centres: farthest-point sampling over the triangle centres, then one round of re-centring.
-          	int K = std::min(std::max(2, TP->type_shatterpieces), nt);
+          	int K = std::min(std::max(2, maxPieces), nt);
           	std::vector<int> seed;
           	std::vector<float> dmin(nt, 1e30f);
           	seed.push_back(rand() % nt);
@@ -7017,7 +7012,7 @@ jobs:
           		pm->texture = sm->texture;
           		pm->LodBias = sm->LodBias; pm->LodLevel = 0; pm->NextLOD = NULL;
           		pm->MakeBounding();
-          		Debris *d = new Debris();
+          		TMDebris *d = new TMDebris();
           		d->m = pm;
           		for(int q = 0; q < 3; q++) d->pos[q] = c[q];
           		IdentityMat3(d->R);
@@ -7031,21 +7026,21 @@ jobs:
           		d->rad = std::max(0.08f, std::min(1.5f, rad * 0.35f));
           		d->age = 0.0f;
           		d->life = 4.0f + (float)rand() / (float)RAND_MAX * 2.5f;
-          		d->mo.Configure(MT->texture, pm, d->R, d->pos, flags, 1.0f, pm->BndRad, MT->type_lodbias);
+          		d->tex = MT->texture; d->flags = flags; d->lodbias = MT->type_lodbias;
+          		d->mo.Configure(d->tex, pm, d->R, d->pos, flags, 1.0f, pm->BndRad, d->lodbias);
           		d->mo.SoftAlpha = false;
-          		debris.push_back(d);
+          		list.push_back(d);
           	}
           }
           //Moves the chunks (gravity, bounce on the ground, a short while at rest, then they sink away) and draws them.
-          void EntityBuilding::ShatterStep(){
-          	EntityMeshType *MT = (EntityMeshType*)TypePtr;
+          inline bool TMShatterSet::Step(VoxelWorld *VW){
+          	bool alive = false;
           	float dt = std::max(0.0f, std::min(0.05f, VW->FrameFrac()));
           	Vec3 g;
           	CopyVec3(VW->gravity, g);
           	if(LengthVec3(g) < 0.1f){ g[0] = 0.0f; g[1] = -9.81f; g[2] = 0.0f; }
-          	int flags = MT->type_rendflags & ~MESH_SCALE_MATRIX;
-          	for(size_t i = 0; i < debris.size(); i++){
-          		Debris *d = debris[i];
+          	for(size_t i = 0; i < list.size(); i++){
+          		TMDebris *d = list[i];
           		if(!d || d->age >= d->life) continue;
           		d->age += dt;
           		ScaleAddVec3(g, dt, d->vel);
@@ -7078,10 +7073,89 @@ jobs:
           			if(sinkf >= 1.0f) continue;
           			dpos[1] -= sinkf * (d->rad * 2.5f + 0.2f);
           		}
-          		d->mo.Configure(MT->texture, d->m, d->R, dpos, flags, 1.0f, d->m->BndRad, MT->type_lodbias);
+          		d->mo.Configure(d->tex, d->m, d->R, dpos, d->flags, 1.0f, d->m->BndRad, d->lodbias);
           		d->mo.SoftAlpha = false;
           		VW->PolyRend->AddSolidObject(&d->mo);
+          		alive = true;
           	}
+          	return alive;
+          }
+          #endif
+          '''
+
+          open("src/game/TMShatter.h", "wb").write(HDR.encode("latin1"))
+
+          p = "src/game/EntityProp.h"
+          s, crlf = load(p)
+          s = once(s, "#include <tuple>\n", "#include <tuple>\n#include \"TMShatter.h\"\n", "prop include")
+          s = once(s, "	float type_bounce, type_friction, type_lindamp, type_angdamp, type_shellpush, type_maxknock, type_tankpush;\n", "	float type_bounce, type_friction, type_lindamp, type_angdamp, type_shellpush, type_maxknock, type_tankpush;\n	float type_hits;	//Tank shots to destroy it (0 = cannot be destroyed). A destroyed prop breaks into chunks.\n	int type_shatterpieces;\n	CStr type_deathexplo;	//Optional explosion entity when it is destroyed.\n", "prop type fields")
+          s = once(s, "		type_tankpush = 1.0f;\n		offsetdone = false;\n", "		type_tankpush = 1.0f;\n		type_hits = 0.0f;\n		type_shatterpieces = 16;\n		type_deathexplo = \"\";\n		offsetdone = false;\n", "prop type defaults")
+          s = once(s, '			if(cfg->FindKey("tankpush")) cfg->GetFloatVal(&type_tankpush);\n', '			if(cfg->FindKey("tankpush")) cfg->GetFloatVal(&type_tankpush);\n			if(cfg->FindKey("hits")) cfg->GetFloatVal(&type_hits);\n			if(cfg->FindKey("shatterpieces")) cfg->GetIntVal(&type_shatterpieces);\n			if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);\n', "prop type keys")
+          s = once(s, "	float restTime;	//How long it has been nearly still.\npublic:\n", "	float restTime;	//How long it has been nearly still.\n	float health;\n	int lasthit;\n	bool dying;	//Destroyed: only the flying chunks are left.\n	TMShatterSet debris;\npublic:\n", "prop members")
+          s = once(s, "		restTime = 0.0f;\n		Rot3ToMat3(Rotation, R);\n", "		restTime = 0.0f;\n		health = std::max(0.01f, TP->type_hits) * 0.2f;	//Same scale as buildings: a regular tank shot is 0.2.\n		lasthit = -1000;\n		dying = false;\n		Rot3ToMat3(Rotation, R);\n", "prop ctor")
+          s = once(s, "	bool Think(){\n		EntityPropType *TP = (EntityPropType*)TypePtr;\n		if(!TP->mesh) return false;\n", """	void Destroy(Vec3 colpnt){
+          		EntityPropType *TP = (EntityPropType*)TypePtr;
+          		dying = true;
+          		CanCollide = false;
+          		if(g_bldgShatter) debris.Add(this, colpnt, TP->type_shatterpieces);
+          		float sm = std::max(0.0f, std::min(g_bldgSmoke, 6.0f));
+          		int np = (int)(8.0f * (1.0f + (sm - 1.0f) * 0.6f) + 0.5f);
+          		for(int i = 0; i < np; i++){	//A puff of dark smoke where it was.
+          			float r1 = (float)rand() / (float)RAND_MAX - 0.5f, r2 = (float)rand() / (float)RAND_MAX - 0.5f, r3 = (float)rand() / (float)RAND_MAX;
+          			Vec3 p = {Position[0] + r1 * 2.0f, Position[1] + 0.3f, Position[2] + r2 * 2.0f};
+          			Vec3 v = {0.0f, 2.0f + r3 * 3.0f, 0.0f};
+          			EntityBase *sp = VW->AddEntity("smoke", "lumpy1", p, NULL, v, 2000 + (int)(r3 * 1000.0f), NULL, 0, 0);
+          			if(sp) ((EntitySmoke*)sp)->sizescale = 1.0f + (sm - 1.0f) * 0.5f + 0.3f;
+          		}
+          		if(strlen(TP->type_deathexplo.get()) > 0) VW->AddEntity("explo", TP->type_deathexplo, Position, NULL, NULL, 0, 0, 0, ADDENTITY_FORCENET);
+          	}
+          	bool Think(){
+          		EntityPropType *TP = (EntityPropType*)TypePtr;
+          		if(!TP->mesh) return false;
+          		if(dying){
+          			if(!debris.Step(VW)){ Remove(); return false; }
+          			return true;
+          		}
+          """, "prop think")
+          s = once(s, "		if(CmpLower(c->TypePtr->cname, \"projectile\")){	//A shell or its splash: a knock, with some spin from where it hits.\n", """		if(CmpLower(c->TypePtr->cname, "projectile") && TP->type_hits > 0.0f && !dying){	//Weapons wear it down, like a building.
+          			float dmg = c->QueryFloat(ATT_DAMAGE);
+          			if(dmg > 0.0f){
+          				int now = VW->Time();
+          				if(abs(now - lasthit) >= 60){	//One shot and its blast count once.
+          					lasthit = now;
+          					health -= dmg;
+          					if(health <= 0.0f){ Destroy(colpnt); return false; }
+          				}
+          			}
+          		}
+          		if(CmpLower(c->TypePtr->cname, "projectile")){	//A shell or its splash: a knock, with some spin from where it hits.
+          """, "prop hit")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...\n", "	CStr type_part[16];	//Extra meshes (other textures) that sink with the building: Part0 = typename ...\n	int type_shatter;	//1 = blows apart into chunks when destroyed, 0 = not, -1 = only if it does not sink.\n	int type_shatterpieces;	//Most chunks it breaks into.\n", "type fields")
+          s = once(s, "	std::vector<int> wcells;	//Map cells this building made into wall cells (pairs of column, row).\n", """	std::vector<int> wcells;	//Map cells this building made into wall cells (pairs of column, row).
+          	TMShatterSet *debris;	//Chunks of a shattered building.
+          	bool shattered;
+          """, "building members")
+          s = once(s, "class EntityBuildingType", "class TMShatterSet;\nclass EntityBuildingType", "forward decl")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "EntityProp.h"\n', '#include "EntityProp.h"\n#include "TMShatter.h"\nextern float g_bldgSmoke;\nextern int g_bldgShatter;\n', "externs")
+          s = once(s, '	type_deathexplo = "firebig";\n', '	type_deathexplo = "firebig";\n	type_shatter = -1;\n	type_shatterpieces = 24;\n', "type defaults")
+          s = once(s, '		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);\n', '		if(cfg->FindKey("deathexplo")) cfg->GetStringVal(type_deathexplo);\n		if(cfg->FindKey("shatter")) cfg->GetIntVal(&type_shatter);\n		if(cfg->FindKey("shatterpieces")) cfg->GetIntVal(&type_shatterpieces);\n', "type keys")
+          s = once(s, "	for(int i = 0; i < 16; i++) parts[i] = 0;\n}\n", "	for(int i = 0; i < 16; i++) parts[i] = 0;\n	shattered = false;\n	debris = NULL;\n}\n", "ctor")
+          s = once(s, "EntityBuilding::~EntityBuilding(){\n", "EntityBuilding::~EntityBuilding(){\n	delete debris;\n", "dtor")
+
+          new_funcs = r'''//Smoke multipliers for a falling building, from BuildingSmoke (1 = the old amount): how many puffs, how big, how long they last.
+          static void TMBldgSmoke(float &k, float &sz, float &life){
+          	float sm = std::max(0.0f, std::min(g_bldgSmoke, 6.0f));
+          	k = std::max(0.1f, 1.0f + (sm - 1.0f) * 0.6f);
+          	sz = std::max(0.3f, 1.0f + (sm - 1.0f) * 0.5f);
+          	life = std::max(0.3f, 1.0f + (sm - 1.0f) * 0.4f);
           }
           '''
           s = once(s, "void EntityBuilding::Smoke(float x, float y, float z, int n, float sz, float life){\n", new_funcs + "void EntityBuilding::Smoke(float x, float y, float z, int n, float sz, float life){\n", "new functions")
@@ -7100,22 +7174,20 @@ jobs:
           			}
           		}
           		if(g_bldgShatter && (TP->type_shatter > 0 || (TP->type_shatter < 0 && !TP->type_sink))){	//Blows apart into chunks of its own triangles.
-          			Shatter(this, colpnt);
+          			if(!debris) debris = new TMShatterSet();
+          			debris->Add(this, colpnt, TP->type_shatterpieces);
           			for(int i = 0; i < nparts; i++){
           				EntityBase *pb = VW->GetEntity(parts[i]);
-          				if(pb){ Shatter((EntityMesh*)pb, colpnt); pb->Remove(); }
+          				if(pb){ debris->Add((EntityMesh*)pb, colpnt, TP->type_shatterpieces); pb->Remove(); }
           				parts[i] = 0;
           			}
-          			if(!debris.empty()){ nparts = 0; shattered = true; }
+          			if(!debris->Empty()){ nparts = 0; shattered = true; }
           		}
           """, "Hit burst")
           # Think
           s = once(s, "	}else{\n		if(!TP->type_sink){	//Small things (walls) just blow up and are gone.\n", """	}else{
           		if(shattered){	//Only the flying chunks are left.
-          			ShatterStep();
-          			bool alive = false;
-          			for(size_t di = 0; di < debris.size(); di++) if(debris[di] && debris[di]->age < debris[di]->life) alive = true;
-          			if(!alive){ Remove(); return false; }
+          			if(!debris->Step(VW)){ Remove(); return false; }
           			return true;
           		}
           		if(!TP->type_sink){	//Small things (walls) just blow up and are gone.
