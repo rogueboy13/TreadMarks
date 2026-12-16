@@ -2680,6 +2680,30 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Profiler draw detail
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/91XUXPiNhB+hl+xded69pQzSR7h0g4NIdc5LtBALtPpZTKKLcCNkTySfApzl//elWQbYiDhXpvJwHq1+vbTp13J
+          /AxjwWdJSkUHNFFUtEAJwmRGBGUK+P2/NFISCIvhw3UfVLKkMUiKwxicrlqQpbmEBdewJGwFkqdJ/ByinFpBCQqxIJpBRgXMBFlS
+          8BVHUAp6QRQkiEfJ1xUwSgSoBQXFNQvCZrZSC87gHbx//3b89/lo8LaZLDMuFMiVbDZjOoOUk9jPgk4T8E/CKfCMMj9rgSfuvSAU
+          FIeDMKYRj6nvpUQl7NgLbLSgKhcMJAZlKYlw+Iv4wjycip9BC4pnSDAmcNkk+UoNuGxBJNJZkTaZ2aeOzb8J58AMiMtYcdOGmxaJ
+          or4MKXtOrsjFGWJgIp6ivozqlhVrnVKGEc+Z8nE8gJ9O4bhjVAnpY6J8b9ybnn2AQe/P4Xm/A28kbpaKFriTb2K7pb7EBdLHDDcI
+          nccevAHfwLeewQZ7hCopIdMMl+xJEbXnuK3t6SdTXOHCaxYK4WixQ027OcWavPHg7qY3Pb9qAVqTm9645dW906ve5cRaWEzP4yjL
+          l14NMeVsDsWHnCiaya7Tf+dAI8FCZRNXvGxqqhe/RwLrrdtot0dF6bqyVQusUFu3oYN0NTxLaBrLbR4uCfqOuqAIexhz1DTF0vaD
+          Ljx5WzGOBtqOhzEskZcQHAPrqxMwK9MRSVP5D2p2Nrq+nN52Ya2CHnLZ9Q4MxKIrRNKFSNqJZAB0wmI8B3brYGa7FegzwbVZn57i
+          WoxT/8FVMWhXsxFbaqFLLfSGFgcgOUo7hWnEoU306ynEYa1I9o0Zv6NkR9xWddEq+Dmvta3XkXVeJ5TDJ1GUL3PscLqlkzmD2/b8
+          bC9ybNDwGHtbk8xat/DdK4PckI105q7w8tC157Ltdhcfu+jY4cksecACXqo6mzhc2mqwbXjbgvLZtJ59rOpl2rv8eGu7cd8c28Ab
+          z9jGuxDLLix1bFXa7cnnyBMxl69reVKJc1LX8mSt5Ump5fPwmpbh0XrGUTkDDadovtytp94UB9rAzKr0hgaVz9Z0oehLs5yuNacR
+          dz+6H/P8PqVBVc11r6vmutdV8zY/s9hS/9qNuHUj4KQLc3JGWfbqrdBofL4JP/NHml5RFr/77WJovqm4MVvm/4KDnwjmMsYZWSJV
+          gzyhCu/NuQwvBMkWSSQrx7WkAz6H3+EIOoBY55f9u8vRYHQRwHds7Ubjlfl9ep/Phzx6GNvLUyJSgTIcnX20V+z5BKGP8C59Gemv
+          nKSJWgXladP4BnhVXo0GfrnJeLD/39cOT271tgG3Due9mox5uiol6XMnii1Xf/+4LVx/nbKGbjvoAPQnq9TmTGyzw7O6wwLPiQP6
+          5GKI/yUoFQe1yz3nKWzO6nTWZPzgm2PxelQjmfnzu8z9LAjMavv4zsyqe89Z7p2oqGD7jugORu9HWBXSHkJtHbqHX3UDO2sHP7sB
+          P8Sv2MJD+K1D9/Cr3gWctYMfN/5dxWF/7DT/Ayu4AROrDQAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
