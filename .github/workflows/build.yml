@@ -8045,6 +8045,142 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Frame profiler
+        shell: bash
+        run: |
+          # Profiler: Profile = 1 in config.cfg writes where the time of each frame goes (game logic, AI parts, vehicle physics, drawing) to tank.log once a second, plus a line for every frame slower than ProfileSpike milliseconds (default 40).
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          HDR = r'''#ifndef TMPROF_H
+          #define TMPROF_H
+          //Frame profiler (Profile = 1 in config.cfg): where the time of a frame goes, written to tank.log once a second and for every slow frame.
+          #include <chrono>
+          #include <vector>
+          #include <cstdio>
+          #include <cmath>
+          #include <algorithm>
+          extern int g_profile;
+          extern float g_profSpike;
+          void OutputDebugLog(const char *text, int dgblevel);
+          enum { PF_THINK, PF_TANK, PF_AI, PF_SORT, PF_DEST, PF_NAV, PF_AVOID, PF_DRIVE, PF_FIRE, PF_LOS, PF_VEH, PF_COUNT };
+          struct TMProfData{
+          	double ms[PF_COUNT]; int calls[PF_COUNT]; long long losSteps;
+          	std::vector<float> tankPos;
+          	std::chrono::steady_clock::time_point last;
+          	bool started; int spikeLines;
+          	int winStart, wFrames; double wSum, wMax, wms[PF_COUNT]; int wcalls[PF_COUNT]; long long wLos; int wCrowd, wTanks, wBots;
+          	TMProfData(){ started = false; spikeLines = 0; winStart = 0; ClearFrame(); ClearWindow(); }
+          	void ClearFrame(){ for(int i = 0; i < PF_COUNT; i++){ ms[i] = 0.0; calls[i] = 0; } losSteps = 0; tankPos.clear(); }
+          	void ClearWindow(){ wFrames = 0; wSum = wMax = 0.0; for(int i = 0; i < PF_COUNT; i++){ wms[i] = 0.0; wcalls[i] = 0; } wLos = 0; wCrowd = wTanks = wBots = 0; }
+          };
+          inline TMProfData &TMPD(){ static TMProfData d; return d; }
+          struct TMProfScope{
+          	int id; bool on; std::chrono::steady_clock::time_point t0;
+          	TMProfScope(int i) : id(i), on(g_profile != 0){ if(on) t0 = std::chrono::steady_clock::now(); }
+          	~TMProfScope(){ if(on){ TMProfData &d = TMPD(); d.ms[id] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); d.calls[id]++; } }
+          };
+          #define TMPROF(id) TMProfScope tmprof_##id(id)
+          inline int TMProfCrowd(const std::vector<float> &p){	//Most tanks within 50 units of one tank.
+          	int best = 0, n = (int)p.size() / 2;
+          	for(int i = 0; i < n; i++){
+          		int c = 0;
+          		for(int j = 0; j < n; j++){ float dx = p[i * 2] - p[j * 2], dz = p[i * 2 + 1] - p[j * 2 + 1]; if(dx * dx + dz * dz < 2500.0f) c++; }
+          		if(c > best) best = c;
+          	}
+          	return best;
+          }
+          inline void TMProfFrame(int gametime){
+          	TMProfData &d = TMPD();
+          	std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+          	double fms = d.started ? std::chrono::duration<double, std::milli>(now - d.last).count() : 0.0;
+          	d.last = now;
+          	bool first = !d.started;
+          	d.started = true;
+          	if(first || fms > 5000.0){ d.ClearFrame(); d.winStart = gametime; return; }	//First frame, or a pause / map load.
+          	int crowd = 0;
+          	if(fms >= g_profSpike || gametime - d.winStart >= 1000) crowd = TMProfCrowd(d.tankPos);
+          	d.wFrames++; d.wSum += fms; if(fms > d.wMax) d.wMax = fms;
+          	for(int i = 0; i < PF_COUNT; i++){ d.wms[i] += d.ms[i]; d.wcalls[i] += d.calls[i]; }
+          	d.wLos += d.losSteps;
+          	if(crowd > d.wCrowd) d.wCrowd = crowd;
+          	if(d.calls[PF_TANK] > d.wTanks) d.wTanks = d.calls[PF_TANK];
+          	if(d.calls[PF_AI] > d.wBots) d.wBots = d.calls[PF_AI];
+          	char b[900];
+          	if(fms >= g_profSpike && d.spikeLines < 300){
+          		d.spikeLines++;
+          		sprintf(b, "Prof SPIKE: t %d frame %.1f ms | entities %.1f (tank %.1f: ai %.1f [sort %.1f dest %.1f nav %.1f avoid %.1f drive %.1f fire %.1f los %.1f, %lld steps] vehicle %.1f) other (draw, wait) %.1f | tanks %d bots %d crowd %d\n",
+          			gametime, fms, d.ms[PF_THINK], d.ms[PF_TANK], d.ms[PF_AI], d.ms[PF_SORT], d.ms[PF_DEST], d.ms[PF_NAV], d.ms[PF_AVOID], d.ms[PF_DRIVE], d.ms[PF_FIRE], d.ms[PF_LOS], d.losSteps, d.ms[PF_VEH],
+          			fms - d.ms[PF_THINK], d.calls[PF_TANK], d.calls[PF_AI], crowd);
+          		OutputDebugLog(b, 0);
+          	}
+          	d.ClearFrame();
+          	if(gametime - d.winStart >= 1000 && d.wFrames > 0){
+          		double n = (double)d.wFrames;
+          		sprintf(b, "Prof: t %d fps %.0f frame avg %.1f max %.1f | per frame: entities %.2f (tank %.2f: ai %.2f [sort %.2f dest %.2f nav %.2f avoid %.2f drive %.2f fire %.2f los %.2f, %lld steps/s] vehicle %.2f) other %.2f | tanks %d bots %d crowd %d\n",
+          			gametime, n * 1000.0 / d.wSum, d.wSum / n, d.wMax, d.wms[PF_THINK] / n, d.wms[PF_TANK] / n, d.wms[PF_AI] / n, d.wms[PF_SORT] / n, d.wms[PF_DEST] / n, d.wms[PF_NAV] / n, d.wms[PF_AVOID] / n, d.wms[PF_DRIVE] / n, d.wms[PF_FIRE] / n, d.wms[PF_LOS] / n, d.wLos, d.wms[PF_VEH] / n,
+          			(d.wSum - d.wms[PF_THINK]) / n, d.wTanks, d.wBots, d.wCrowd);
+          		OutputDebugLog(b, 0);
+          		d.ClearWindow(); d.winStart = gametime;
+          	}
+          }
+          #endif
+          '''
+          open("src/game/TMProf.h", "wb").write(HDR.encode("latin1"))
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "float g_cfgViewDist = 0.0f;", "int g_profile = 0;	//Frame profiler on/off (Profile in config.cfg).\nfloat g_profSpike = 40.0f;	//Frames slower than this many milliseconds get their own line.\nfloat g_cfgViewDist = 0.0f;", "prof globals")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, '		if(cfg.FindKey("FlipTime")) cfg.GetFloatVal(&g_flipTime);\n', '		if(cfg.FindKey("FlipTime")) cfg.GetFloatVal(&g_flipTime);\n		if(cfg.FindKey("Profile")) cfg.GetIntVal(&g_profile);\n		if(cfg.FindKey("ProfileSpike")) cfg.GetFloatVal(&g_profSpike);\n', "prof config")
+          s = once(s, "	VW.ThinkEntities( (GameSettings.GraphicsSettings.TreadMarks ? 0 : THINK_NOTRACKS) );\n", "	{ TMPROF(PF_THINK); VW.ThinkEntities( (GameSettings.GraphicsSettings.TreadMarks ? 0 : THINK_NOTRACKS) ); }\n", "prof think")
+          s = once(s, "	blitms += tmr2.Check(1000);\n", "	blitms += tmr2.Check(1000);\n	if(g_profile) TMProfFrame((int)VW.Time());\n", "prof frame")
+          s = s.replace('#include "TankGame.h"\n', '#include "TankGame.h"\n#include "TMProf.h"\n', 1)
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "bool EntityRacetank::Think(){\n", "bool EntityRacetank::Think(){\n	TMPROF(PF_TANK);\n	if(g_profile){ TMPD().tankPos.push_back(Position[0]); TMPD().tankPos.push_back(Position[2]); }\n", "prof tank")
+          s = once(s, '#include "TankGame.h"\n', '#include "TankGame.h"\n#include "TMProf.h"\n', "prof inc rt")
+          save(p, s, crlf)
+
+          p = "src/game/Physics.cpp"
+          s, crlf = load(p)
+          s = once(s, "	int iter = abs(int(clocktime / FractionMS - LastThinkTime / FractionMS));\n", "	TMPROF(PF_VEH);\n	int iter = abs(int(clocktime / FractionMS - LastThinkTime / FractionMS));\n", "prof veh")
+          s = once(s, '#include "Physics.h"\n', '#include "Physics.h"\n#include "TMProf.h"\n', "prof inc phys")
+          save(p, s, crlf)
+
+          p = "src/game/TankAI.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "TMNav.h"\n', '#include "TMProf.h"\n#include "TMNav.h"\n', "prof inc ai")
+          s = once(s, "void CTankAI::Think(unsigned int msSinceLastThink)\n{\n", "void CTankAI::Think(unsigned int msSinceLastThink)\n{\n	TMPROF(PF_AI);\n", "prof ai")
+          s = once(s, "		SortPowerUps(egod);\n		SortEnemies(egod);\n", "		{ TMPROF(PF_SORT); SortPowerUps(egod); SortEnemies(egod); }\n", "prof sort")
+          s = once(s, "	if(iAccumRethinkCountDown == 0)\n		UpdateDestination(egod);\n", "	if(iAccumRethinkCountDown == 0){ TMPROF(PF_DEST); UpdateDestination(egod); }\n", "prof dest")
+          s = once(s, "	UpdateDriving(egod);\n	if(backoffTimer > 0)", "	{ TMPROF(PF_DRIVE); UpdateDriving(egod); }\n	if(backoffTimer > 0)", "prof drive")
+          s = once(s, "	ThisTank->Fire = CheckFire(); ThisTank->Fire2 = ThisTank->Fire;\n", "	{ TMPROF(PF_FIRE); ThisTank->Fire = CheckFire(); }\n	ThisTank->Fire2 = ThisTank->Fire;\n", "prof fire")
+          s = once(s, "bool CTankAI::CheckLineOfSight(EntityBase *Enemy)\n{\n", "bool CTankAI::CheckLineOfSight(EntityBase *Enemy)\n{\n	TMPROF(PF_LOS);\n", "prof los")
+          s = once(s, "	length = LengthVec3(LOSVec);\n	NormVec3(LOSVec);\n", "	length = LengthVec3(LOSVec);\n	if(g_profile) TMPD().losSteps += (long long)(length / 0.1f);\n	NormVec3(LOSVec);\n", "prof los steps")
+          s = once(s, "void CTankAI::AvoidSteep()\n{\n", "void CTankAI::AvoidSteep()\n{\n	TMPROF(PF_AVOID);\n", "prof avoid")
+          s = once(s, "bool CTankAI::NavSteer(const float *goal, int maxExp)\n{\n", "bool CTankAI::NavSteer(const float *goal, int maxExp)\n{\n	TMPROF(PF_NAV);\n", "prof nav")
+          s = once(s, "g_nav.Refresh(pn); g_nav.Pump(2000);", "g_nav.Refresh(pn); { TMPROF(PF_NAV); g_nav.Pump(2000); }", "prof pump")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
