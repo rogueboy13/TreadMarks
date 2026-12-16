@@ -7966,6 +7966,85 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Flip recovery and view distance
+        shell: bash
+        run: |
+          # Flip recovery (a tank on its roof or side for FlipTime seconds is put back on its wheels), and ViewDistance in config.cfg now wins over the saved value; the View Distance button goes up to 5000.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/Terrain.cpp"
+          s, crlf = load(p)
+          s = once(s, "float g_botNavCell = 3.0f;", "float g_botNavCell = 3.0f;\nint g_flipRecover = 1;	//A tank stuck on its roof or side is put back on its wheels.\nfloat g_flipTime = 1.5f;	//Seconds it has to be stuck before that.\nfloat g_cfgViewDist = 0.0f;	//ViewDistance from config.cfg (0 = not set); it wins over the value saved from the options screen.", "flip globals")
+          save(p, s, crlf)
+
+          p = "src/game/Terrain.h"
+          s, crlf = load(p)
+          s = once(s, "extern float g_botNavCell;\n", "extern float g_botNavCell;\nextern int g_flipRecover;\nextern float g_flipTime;\nextern float g_cfgViewDist;\n", "flip externs")
+          save(p, s, crlf)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, '		if(cfg.FindKey("viewdistance")) cfg.GetFloatVal(&GameSettings.GraphicsSettings.ViewDistance);\n', '		if(cfg.FindKey("viewdistance")){ cfg.GetFloatVal(&GameSettings.GraphicsSettings.ViewDistance); g_cfgViewDist = GameSettings.GraphicsSettings.ViewDistance; }\n		if(cfg.FindKey("FlipRecovery")) cfg.GetIntVal(&g_flipRecover);\n		if(cfg.FindKey("FlipTime")) cfg.GetFloatVal(&g_flipTime);\n', "view dist config")
+          save(p, s, crlf)
+
+          p = "src/game/TankRacing.cpp"
+          s, crlf = load(p)
+          s = once(s, "int OverrideRegistry = 0;", "int OverrideRegistry = 0;\nextern float g_cfgViewDist;", "tr extern")
+          s = once(s, "		RegistryLoad();\n", "		RegistryLoad();\n		if(g_cfgViewDist > 0.0f) CTankGame::Get().GetSettings()->GraphicsSettings.ViewDistance = g_cfgViewDist;	//config.cfg wins over the saved value.\n", "tr reapply")
+          save(p, s, crlf)
+
+          p = "src/game/TankGUI.cpp"
+          s, crlf = load(p)
+          s = once(s, "		if(GuiRightClick){ intv -= 250; if(intv < 250) intv = 1000; }\n		else{ intv += 250; if(intv > 1000) intv = 250; }\n", "		{ static const int vd[8] = {250, 500, 750, 1000, 1500, 2000, 3000, 5000}; int vk = 0; for(int q = 0; q < 8; q++) if(intv >= vd[q]) vk = q; vk = GuiRightClick ? (vk + 7) % 8 : (vk + 1) % 8; intv = vd[vk]; }\n", "view dist button")
+          save(p, s, crlf)
+
+          p = "src/game/EntityTank.h"
+          s, crlf = load(p)
+          s = once(s, "int wreck; EntityGID maingunsound;", "int wreck; float flipTime; EntityGID maingunsound;", "flip member")
+          save(p, s, crlf)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "wreck = 0; maingunsound = 0;", "wreck = 0; flipTime = 0.0f; maingunsound = 0;", "flip init")
+          FLIP = r'''			{	//Flip recovery: on its roof or side for FlipTime seconds and hardly moving: back on its wheels, with a small hop.
+          				float fdt = (float)VW->FrameTime() / 1000.0f;
+          				if(g_flipRecover && health > 0.0f && !wreck && !ghost && vh.RotM[1][1] < 0.35f && vh.LinearVelocity < 3.0f) flipTime += fdt;
+          				else flipTime = std::max(0.0f, flipTime - fdt * 2.0f);
+          				if(flipTime >= std::max(0.2f, g_flipTime)){
+          					flipTime = 0.0f;
+          					float fx = vh.RotM[2][0], fz = vh.RotM[2][2];
+          					float fl = sqrtf(fx * fx + fz * fz);
+          					if(fl < 0.2f){ fx = vh.RotM[0][2]; fz = -vh.RotM[0][0]; fl = sqrtf(fx * fx + fz * fz); }	//Pointing straight up or down: take the heading from the side.
+          					if(fl < 0.01f){ fx = 0.0f; fz = 1.0f; fl = 1.0f; }
+          					fx /= fl; fz /= fl;
+          					Mat3 up = {{fz, 0.0f, -fx}, {0.0f, 1.0f, 0.0f}, {fx, 0.0f, fz}};
+          					for(int fm = 0; fm < 3; fm++){
+          						for(int fc = 0; fc < 3; fc++){ vh.RotM[fm][fc] = up[fm][fc]; vh.LRotM[fm][fc] = up[fm][fc]; vh.RotVelM[fm][fc] = (fm == fc) ? 1.0f : 0.0f; vh.LRotVelM[fm][fc] = (fm == fc) ? 1.0f : 0.0f; }
+          					}
+          					vh.Pos[1] += 1.2f; vh.LPos[1] += 1.2f;
+          					vh.Vel[0] = vh.Vel[2] = 0.0f; vh.Vel[1] = 4.0f * vh.Fraction;
+          					Position[1] += 1.2f;
+          					sendreliablepos = 1;
+          				}
+          			}
+          '''
+          s = once(s, "			{	//A hard hit against a wall: sparks and a clang", FLIP + "			{	//A hard hit against a wall: sparks and a clang", "flip block")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
