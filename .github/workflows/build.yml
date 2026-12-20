@@ -3007,6 +3007,25 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: No insignia option
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/9VVbW/TMBD+3PyKw2gjlrJ0/dq9SFvJRqWxwRoYk5CQSa6ttdSO7BtdhfjvnJOwFygIxPhAVTlx7vLc89xL/BRy
+          Za7AFw7RDIHmCNp4PTNaQaU9wQzJgwJxag0KQENuBYoaR7J1CqO5tV6bGWiCBSrjG1NdqRU6WKJyHoy9w4w9WYclKA8iNowpBRth
+          3NnzVY2gTAlefWKvpaZ5g2d5ceCRiEN5mUb1iubWwBbs7j57dZmdHT2L9KK2jsCvfBSVOIXKqjKu5TAC/nnYA1ujiesEhPsoZOqQ
+          zTItsbAlxqJSDD0QsvF2SNfOgGcnVlKw+b17bwS/yqtMoNsH5l620QLhAO4TKFw17cLqabMbNvHvw7VgAaSNeMttGbgtnSaMfYrm
+          IbkuljWMwYFsVSZgcJnAcq7oLqRPC3ttKGa7hCd7MBiGrKR4oykWrw7y0Qs4OhifZM+HsOFhoaiYc7I3SiC9YGAWiDc1FsQPBwI2
+          IA7wyQNY+ZNEfaPETGuWLLwr+jO1wH5os+M347SoaxF1SWKHrkhRU59OlhCi1+tpQ1BYe6WRTdsJaL7g1v7ra3SrMbM4yPMPJ+NJ
+          fnj27sMkO8lG+fjsVO5E/GppP4dL7/b1UROdaQyHx0hcdV7fXsRyaz8z14vMkKZVaD0fi2+dyvXZRBbdYsgdJvV3zLhXBzu9fj9r
+          RmgbtO+GKg1c9TTWsAvbci3XSdf4gfGDUdm7naJGOFYe4d+pLypdXIk1xVqXEb54rMJNoDaakIOKDLMI244jq44fkaaEzU1AateQ
+          KULn7EwRhrIIQrUQEvaYkmxTxLMSB89AS5dhVLYGEj7f1XqdsMGvhHEfcLH4GZfrQSOcZhfZaX5+mXRVbzqV9XtyxaKO/6Tq6Sx4
+          JLelvy+pjf/TLkzYr+mUVsEg3H/5T+oRjqN1zfdjzg/Pzy4m2TnLzscvD46z5PvwnS8zuOHvF4Zw/HHtksH/fj8KuViXgbCdEGOE
+          RJyoskT3kr/RQcVU8fjJe93z2Mza+f4NUMHtxSJCow1hrplecyg7/KRxmT6WxA4v1OS7wy9qjuToK459s+VdCAAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
