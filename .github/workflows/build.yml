@@ -2976,6 +2976,37 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Crash include fix
+        shell: bash
+        run: |
+          # Fix for the build error in WS2tcpip.h: TMCrash.h pulled in windows.h before the winsock headers. It is now included after all the game's own headers, and it includes winsock2.h first.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/TMCrash.h"
+          s, crlf = load(p)
+          s = once(s, "#include <windows.h>\n#include <dbghelp.h>", "#include <winsock2.h>\n#include <windows.h>\n#include <dbghelp.h>", "crash header")
+          save(p, s, crlf)
+
+          p = "src/game/TankRacing.cpp"
+          s, crlf = load(p)
+          s = once(s, '#include "TMCrash.h"\n', "", "remove early include")
+          s = once(s, '#include "version.h"\n', '#include "version.h"\n#include "TMCrash.h"\n', "late include")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
