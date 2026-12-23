@@ -3136,6 +3136,67 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Freeze watchdog
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          /hfMt8FtQikAAA==
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
