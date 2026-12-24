@@ -3248,6 +3248,90 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Hold to recruit
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/91XbU/bSBD+nPyKwae2NnJMQNwHHMgppQRQgYs4rqeTIlWOd0xWcbxmd0OIaP/7za7tvNNyUnsfLkKBnZmdeWbm
+          2dnlF7gQKYMuaAESYznhGiKYDkWKoB4mEQugAzrKQWmeppWJAj1EEmcjmGQMpV3GUig1jLhsAW1nPLsnt4mQEA3ERMMwShNyrTAW
+          GTMbMhgh5qryaezxEeUMmsEBKB8SKcalJJFI4TAawzjSCDxTnKENWmGWEeMTBe5R0/OtYohRqocclYaES6V9QkopWJ1NDLiCZEI5
+          uYdeUM9neigyaMDx8bve32e/d9/V+TgXUoOaqXqdYQKpiJibe2Ed6KPgBESOmZv74MiB4wUSSe0FjPJj6DppRBntO561lqgnMgNF
+          RnkaxaTuy37m0Fb6JsDlmhID5RXRVPSIxjkVIpZpUobliV2FNv6yu8KZcVJEnGObGmxTyTW6KsBsFVwZS2TkgwJR13zIcOoTASK9
+          CKmCWFD1XNJ7sHMC+6GpSoBPXLtOr3N3egHdzuXV2YcQ3ijToniIDN5Ql/mYHFOC+JRjrEm478AbcI17f8Wt90KhKkiENKeUHSXj
+          vftojHtn1E09uyMKBkOnXlaJLMou1W2Dyrycwvj88gPcFnzpijQVU5RuoXkfKYTdlDqIkohHPgyjsnv0qSWaMnrKKIDIDJmscjfi
+          YwrQ9FrOz3Tvw0CItORy19CYpEmUKiwCE9lSavg6V75RqzjP/0W1FhvPBQvDH5id9+z8R5E2a1jEJuI7a4nXil0DRsL9oIlHSas4
+          WJVihDNSNVZ0RrjhqMYTl8ExufKeC3+sBQO0/TNjswVfS8+l68LzcqN/A9dYNtqFkEYTg12ajc1m8yDxIIQGa9X29i7W5lwLGFe0
+          MUaCk85gQHNpRPOaLIJ+ZoHtWCBfvtigbZuVQVlAoO/tSHMej17NtVs6u/q1fLP9uf+c2Gbf4sMEFzy3NF8xuMCUzbVUgDsa6F2b
+          Cg10JqYZuAr1/OIgTDCY2bFv8BECkXtUie8GHVKczb5SaTWPLd3SSOnq+jGkaJpPRZjvGvpWbC7KZZlZ/6EjWRiWzgpXaivJPv3V
+          aN+ZKesR25YCeS/Ao4J1zDwtpjTNW2WiFfd5nIp4FFQJ/CTn2x0P7dWyWZFWRdnl7nubZarVkPpGd5W7UB1D05B8IWjDIu6qj4W8
+          LLlFu1nwmgWD94I12usjig4hGR3RAU18OPTh1A4zolwYnqOml0GHj3uC+PApSjmj4/2iAZ1td2mK7XpNgmsgdhgrjpfbdxRdnaxP
+          WPvOgJ5RDxM6nmbZE4reUoIG4c2fV1fVd3P+49lq1Wpf7a/5FPr/ZVYRYmVuvH27zAe6YY1kiY2NFboc/rqpn3O0DQdNq94x+hvU
+          waU6TTlmuhNr/mg49lwAWqL1EtHs7E5ZSGM7XX6WLp69IjNP3eqGW3/QBoXzV3etKJeWE/zxNS9pZJJ8xRVRseNVlwM+aaQX4bZx
+          XZ7Vb1ts05q6r2zeOOl31+8x0vNxsLyurV1EKgnDjzgbiEjSw4Ur+rtHk08hc1dVXa8gU0Bn4pQewNfmKe7BScnC04mURJ5rzCZG
+          dt37fEMEKAHkFHFbZe2/KvV/AL1vYxTFDQAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
+      - name: Underwater effect
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          wDEsAAA=
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
