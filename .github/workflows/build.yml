@@ -3197,6 +3197,57 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Camera freeze fix
+        shell: bash
+        run: |
+          # Fix a game freeze. The camera's last-resort search (raise the camera until it is out of the terrain) also counted walls, so a tank wreck lying against or inside a building made it search upward forever. It now ignores walls there and gives up after 300 steps.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/TankGame.cpp"
+          s, crlf = load(p)
+          s = once(s, "		camdist = 0.0f;\n		camheight = mincamdist;\n		do\n		{\n", "		camdist = 0.0f;\n		camheight = mincamdist;\n		bool camWallWas = g_camAnchorOn;\n		g_camAnchorOn = false;	//Walls must not decide here: only get out of the terrain.\n		int camGuard = 0;\n		do\n		{\n", "fallback start")
+          s = once(s, "			camheight += 0.1f;\n		} while (!PointsNotInTerrain(tmpbotleft, tmpbotright, tmpbotcenter));\n", "			camheight += 0.1f;\n		} while (!PointsNotInTerrain(tmpbotleft, tmpbotright, tmpbotcenter) && ++camGuard < 300);\n		g_camAnchorOn = camWallWas;\n", "fallback end")
+          save(p, s, crlf)
+          PYEOF
+
+      - name: Mesh hash fix
+        shell: bash
+        run: |
+          # Fix mesh name collisions. The 32 bit number the game finds each object type by (class + name) was a weak formula, so names like mesh/Untitled_108 and mesh/Untitled_110 got the same number and one of them could never be reached (the other mesh was used in its place). The name part now uses a strong multiplying hash (FNV-1a). Nothing is saved with these numbers, so no files change.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/EntityBase.cpp"
+          s, crlf = load(p)
+          s = once(s, "		thash ^= (ClassHash)tolower(tname.chr(i));	//Xor in character.\n		thash = ((thash <<3) & (~0x7)) | ((thash >>29) & 0x7);	//Rotate hash.\n", "		thash ^= (ClassHash)(unsigned char)tolower(tname.chr(i));	//FNV-1a: xor in the character, then multiply (spreads every character over all 32 bits, unlike the old rotate).\n		thash *= (ClassHash)16777619u;\n", "type hash")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
