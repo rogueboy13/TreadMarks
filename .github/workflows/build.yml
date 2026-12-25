@@ -3584,6 +3584,25 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Multiplayer fixes 6
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/71UYU/bMBD9TH/FLRMikUpoP/ClBU2I0W0asGpUQ5MqTSa5Jh6pndkObf79npPS0grYpEnLhyj2nd979+7it3RV
+          FU6WhajZUCEy0ooEXZ5dxzTJmTIxZ0pEaWmRC0cOW7m2jiyr1JLTxCLJaXUcCcd+r9+je1nou9qxpRIBy4lWKYWCUimKw6okNoIK
+          OZcu6pJAqNYV6HVGNtcLThuin1oqfCa6rMlK56TKyMgsd9QowQvCumQh4oFN7XKf8KviCodA4WGFMfIBy0I4julWupyu2Y2qorip
+          VeJrDT1TyjMBG6KGFqAkLSm9oD7NORO+jqdlzLShOw0oK1O2wy3EU+qRVNCsZjKLkxkUs3UarwZbF2lbto07JRRDwCGdnByMv198
+          GR105LzUBubWttOBJhgi0rCMBh3CYwGuS1Yhag7MXRDFhhGO4hSyUg4DFClVP4iabMOuMoosktCdBOGpmaoAR/GG6au1F2ujls2K
+          B/bgtkuJKWYrWjlrVoOG/ylcC+ZBWsa1toXXtjDScWhjVtviVlxaAQNEMKRLihfdZr42lDZOdKVciHhEb06pP/CuxLyULgzGZ5Pz
+          jzQ6+3R58X5A+5bmwiU52ryPwZFzAKNAXpacOGz2A9qn0MN3t2CjF4x6lASlJUoOrEmO/G9whD4vtLnHlMVJWQadlU/IWfWp07Ro
+          VVmwdyWWN2wwmueFZOW+YgYR7/fwDKdq7zwXRcEq489cB3/If/6EVLL5B4Id5ueBrEsHg7lYhse9Xne1kiqUsMMgA5Y1VFE0DP4V
+          Y41ieS1wZ7h2zZ0Idf8BH39n7d632xjtiG/YtSq9vtCfx46/KGy82Y+G7ay+cCr7odofmN5t6nsBalMfDTblv54cPfLbJkLeqN2O
+          bSG0jo9xE3QJikdSpRfKSVdP6pLDaWAwpQ52TQG6ddB76HOinf1xcz1fY2snsOlt267/J+PPpm+0bZn+qv6kWa8d3h255pbt/AaL
+          ZNw88wYAAA==
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
