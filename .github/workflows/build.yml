@@ -3387,6 +3387,24 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Run in background
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/61UTVPbMBA9x79icQdiz6ROuQY4QEtoSj+YQul0hpmOsNexGmWlkeQGt3++K9u0JAXKoTk4snb93tt90j6DU0QD
+          tiaSNIdVhQS+QlhJKvQKlHbooNR57TL4RF4qIN4WMBfLkOQrfr/WRQO5JsLcYwGl1T8QEkEFFFYbw1vSO3C6piIFEVaawn+ja8iV
+          zBecIUgzre15R5zDJJV2noFrVTCLh2uEb1pSR7HkuENmLTjDNBm8Z13Sw4LLcev1fKxpRkciX8xt0AAHsAuSguJSzrO8nI8giBVq
+          JRrHn0iFbQ/aGkWeo2H5gdlBEvYPlWKuN+2GQ+8Dke7athQGXG4RKc0i0/iK95/D/v7w7Mvxh+kwkkujrQfXuCgqsOT+iiIx6SQC
+          /jlWpg1SYkYQ2+s4zSxyOM0KrrPAJFaCuXbjtM226GtL4DjJKJFz+MpeUcyf8jMdQf8eKnVpx+bEdwzgbgS5VWVPK8v2bdLy34Xr
+          wAJIx/hb2ypoW1npMXEZ0rq4nksTYzCRVsUICNnSVSX8H0qXsbHkE46nsMWWTEJXMryRPonPDi9evobp4ezt8asJbDvuq88rNn67
+          AC+XDMwF4o3pDtxuDNuQBPjRGmz6QKNuJbFSwyXHzubj4PX4Aq0VkrIqjvoWcbi3KGrd6YuK8cYjY0ryMP+6rJWXM3J+L94M8Tk8
+          mu8NxuPNM7h2/rIregSQ3VfswKZ5D4nPjfmn/A2acCP2Orvvj9wphnde9Lls81N0CVqc8OIpwoaDgSyT0JEpz4FTbJK4vWzvgh6j
+          MEgSnOv4mEFIO0E/I38pVLJzR3XKAof/Fe1vpA1D74VoG9aLiTkab9jQop4gHdVlNg0zFvm2w8EBlEI5TH8G3sHl52zKA+U8sCRp
+          eyIe/w52dmDr1q2wDt0/7+aUy9oOnPNS4ZkSDdp2jj3M1c7++2xuJ1r0C9jk4y1ABgAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
