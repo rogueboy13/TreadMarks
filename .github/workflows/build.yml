@@ -3534,6 +3534,31 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Multiplayer fixes 4
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/8VWbW/bNhD+bP2Km4YkUiwrjhsPiJwEyIuzBnAbrzU6FI4RUBJlc5FJjaTqeG3++46U4tpNA6TFgOWDFfJ4D597
+          jrzjr/CmzDUrcrKkMgICKVVaiiVNIS5ZnjI+BaWJGeOH27HgoGcU/hKM43TluqNAJZJSHsIIbTOhNE49QiiQlCSzp26wYNpOMwmF
+          UEwzBJei5ClNA1DCeqwMrNq4pghzqhSZUkhEmacwZ0pZ84pnIoolxLhOSIoWUnkLXDsjedYqOdNA8lwsCE9oxfsRkosFJERKRivM
+          lRZ6WSCWEAHgJt+JR5M7dEnFotqMUyKR7ZoQIjNUdAXkGZBc4PTCzCGfzMTuh06x1DOMuAVHRzvDj/3ryx2HzQshNailcpyUZuhH
+          Uq/wIwfwT8ExiIJyrwjAlbHrh6h46vlhShORUs/NiWZ83/Xtakl1KTkoXIS8EzTfyBvuoiv++gHUYyO48qvdFPlEDbgKIJF5Vm/L
+          MjuK7P7rcBWYAal2XHFbGG4LyTT1VEj5Jrl6L4H58HAjTFWAEi4CK8/XLVWIKefaQ7sPvxzDfmRUCek90547PB2dv4bL06tB/yKC
+          LQVzopMZZmgL88XmCIwB0vuCJhon913YAs/ABxuw/jNCPVJCpgWG7CqZ7E3JnO71uWZ6OSL8LkyKwnVqnXBNnSfHpqiOzG00GsmM
+          SIjjcac76Zlve4ILPDPrn30c9W9f908vbs8GF79fng4GPTya86RYenEMTdgPIM4C6Bz4vRuOUB/+bJ28pTr8o6QlfU95ep4zipGc
+          D676b0dXCPPu+vTi/PT9KIDRm9t3NGckzimixIjS9Xtu4GxyOnwRp5IrNjWnn3E843iTj2GE53qoZesET7maPaG9jasCQN4bhu5/
+          Gs+hiQdTg354+og9mQwryr3nfhIsRY+z+jpe4vUfkuSOai8RHO+pjX83JZoENqaccv8zgsTrILEQOVT5fgSKotGM8TvPLrZ3YRyR
+          CUbmuj+3p9NgmYf/wZGJpz6HPaexobhGfTM8Xlg2xr9N0Fprum00NoCV5mtqZ6v5biW306gAYlOl8CbRw8zMCekp9g+9RQPD6XbP
+          fI9geovkz/J0Ghqr55vpZtOwbWzqAbtGsdXyccwMPRNT3DrBAq2pubdt+PIFcGLzzBiLnvlYvhGSl9Q4ViRTI+zfUmeegRnWbcEc
+          0hYq0J74sAvPWZqblk5l6Tz1+Wox6jRqYZROo2jOuGfGKKKxPWCSMAvcCmQTZhcfwUE7bGdWlQ80eQWJqRSfs/GrSYDAB/a3O3mw
+          cf240C9T+uel/h+1NqRTOKkOYxM6YTdb49bY2xsthOnqpisL0ybWGjMi2scEtiyC/R3fE7jCPjoENmIZGnjcekZJbuuUSVGvnjRX
+          0kuKigNvNs33webX3s08Hu932lgQVSEx4Xgvscq4qwRk6P34cIhMl6kZmqcAt0+BYPUO2Ao7GZAFWd7YDokWEyum97rURakvaFxO
+          B2KKOyCZBwerB+qgxnE0cb5twN82oKqmDKVIkIqQ6kVtiOaKQl1pTo6xFcD2tq0QtvI/X/p99zvOhz/ijOT8pzHZp47zLwWTQRGV
+          CgAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
