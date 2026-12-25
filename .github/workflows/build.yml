@@ -3559,6 +3559,31 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Multiplayer fixes 5
+        shell: bash
+        run: |
+          # Multiplayer: pieces of buildings stayed on the joined player's screen. A joined player's game refused to delete any normal (non-short-lived) object unless the host said so, even objects that exist only on its own side, like the roof and wall parts of a building. So when a building shattered or sank, its parts were never deleted and stayed visible. Objects the joined player made itself (including the map's own buildings and their parts) can now be deleted by itself; only objects that came from the host still wait for the host.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/VoxelWorld.cpp"
+          s, crlf = load(p)
+          s = once(s, "if(Net.IsClientActive() && !ent2->TypePtr->Transitory && ent2->RemoveMe != REMOVE_FORCE){", "if(Net.IsClientActive() && !ent2->TypePtr->Transitory && ent2->RemoveMe != REMOVE_FORCE && (ent2->GID & ENTITYGID_NETWORK)){", "remove rule")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
