@@ -3666,6 +3666,29 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Reload bars 2
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/31VbU/kNhD+TH7FNBUlgWz2hZfCAnfigNNVagFtT5Va4IOTOBuXxE5th83qxH/vjLMvbA+KtCSe8Twz88xLfoQJ
+          LxXLIGHaRGB4qmQGpVJPEVTMpoWQU7AFh8ZwvWOgUulTU4/BzhSYQmkLphTTwpZzSBv9zDNIVdlU0oDK4RhMxcoSzD8N0xxFErhA
+          MA1GZJxuEHKqlTEFEzqCnGmnVo1FFZOQ8FxpHsEMzdxlf9T6EFRMSJg2Ei2E5qCZ5ZCpJil5FgLDBOhqokrbQ5eyqRLEZNZJraoJ
+          HgWp0pJrE8PvVlCQnPdsoVUzLWBWiBJhHTNEAEEaVYoMNVyigmXz2KvntkD8Hpyd7dz9eX37eccTVe04mRvPy3gOBBDU4dgD/DNw
+          DqrmMqgj8HXihzEBBWGcIesZD/ySWSGHfuhua24bLcHgpbpkKaof9IP00RT/hxEszoBMmLDzZtgzJ3AsZKrLfOFW5O40dv5fw3Vg
+          BNJ5XMU2o9hmWlgemJjLzeAWvpREDHSkyiwCyWdYo4LZtUsTp6qRNkB9CD+cw3BMrMS8FTbw7y6+Xn6Bzxe//Hp9NYZt07UaNs82
+          lk5UCIwJ8rbmqUXh0IdtCAg+2oAN3yFqGRJGWmPKvtFpf8oq3r+WVtj5BO9YJp/itK59b8EV3lvUymOOJiEz3gZ+v38rl51AMzKG
+          4cGiq2vBU26Qu+S1wYN8ccSyEPZg33Oc34/ZI558/w041o1R9M4cvTVGCXfjszE7EDhZbwglzxFtbwia8EIakbKkJs61qhaDYa2q
+          Ys9YLGkKzwr7+utvV5rNul3wiengsmBVzjXPRlefVHub/I2lgF2OxL6tyUt0hMYW0nb1Nl++TZYvmHKEHWvdAlgKa62mKxu9elvL
+          kgjuVDmfcKRYw+7dJPzmbeGiMtZh3SDHx6dLSWdjatwe5zCID0b56Va//4WV3bZhOqUIcGdkguGaClhC22Z0ABmfas5NGHtbiVJl
+          N+WIQeHBB8I6OTnJ0U/nYebgB4PDUQ67EEygT8ejwxwpL1A3QymmS/eVDihOQRan+DiDG3zs7VEaCzRLJj0X9R6M4gFhuhNCCxQN
+          YgRGFzenK5O6RZO0RaUr/S5M8Jcqkwe2wBhqij2d43oiuRHSyVdBdTkqIinY9ABnXc7h2lVOM9Hx8RGGFN0YArT9iFbHh3QaxKPj
+          fGFxLx7jv9BghIhryaWSuZg2GjdUi0ERPeTSBdpDxpZH3CRFRFTmkesG6gPqgJw5+LtJ78NFlt3ih0J1zRf85ByQ9sV78XDKiJL7
+          ZPzopm+5qPwuFT3p6nZw6Ci22Xhcsdb/Tn/0nZ46pqF530D9g6f7YGnPfKP40XVgxZqlHj2JdT1xGZ5Qiu5ibyk6+pk8aSwLytDz
+          Pl2hFng59f/HQaBX9XZdHroaDob4gm7f0Y7wLdwMwHXG4s7rMIajjTAsb7HllMv/P58Zz338vH8BDnZpLUsIAAA=
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
