@@ -3717,6 +3717,32 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Reload bars 4
+        shell: bash
+        run: |
+          # Reload bars: the bolt-on number counts from 1 (the first bolt-on slot is 1, not 0), and the first slot now gets a bar too.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          s = once(s, "EntityBase *we = (activeslot >= 1 && activeslot < NUM_BOLTONS && weaponslot[activeslot])", "EntityBase *we = (activeslot >= 0 && activeslot < NUM_BOLTONS && weaponslot[activeslot])", "slot 0")
+          s = once(s, 'sprintf(t1s, "%d", activeslot);', 'sprintf(t1s, "%d", activeslot + 1);', "label")
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
