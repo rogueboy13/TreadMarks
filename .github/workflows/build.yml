@@ -4003,6 +4003,33 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Tank select live text colours
+        shell: bash
+        run: |
+          # Tank select screen: text colours (yellow for the chosen tab / insignia / team, light blue on hover) now update every frame instead of only when the button is first made.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/TankGUI.cpp"
+          s, crlf = load(p)
+          s = once(s, "		if(txt && !firsttimetextonly) e->SetString(ATT_TEXT_STRING, txt);\n		e->Flags = flags;",
+                      "		if(txt && !firsttimetextonly) e->SetString(ATT_TEXT_STRING, txt);\n		if(g_menuNoBg && vel && !strcmp(c, \"guibutton\")) e->SetVel(vel);	//Tank select screen: colour follows the choice live.\n		e->Flags = flags;", "live colour")
+          save(p, s, crlf)
+          print("OK")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
