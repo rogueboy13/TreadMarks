@@ -3864,6 +3864,29 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Menu font4 and preview centering
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/91WbW/aSBD+HP+KuT2l2NQYSKhOgkCVJpBEbZOKck25tkLGXuPV2WvLuwnQKv/9ZndNAiW0udPdl0PC8u7OPPPM
+          y874V3hL+Q34PISCJpkfwtQvIMq4BCaAZ3MgatEiYPvA6RwillDIfVa4IDJgEgKfV/CZ+CKGOZMxyJhCloQa5FDLC8eDkc//BEET
+          GkjIC3rL6LytRaU6QFsB5bKgaH+JqALZ+AnElM1i6cI89iW9pYU+yQo2Y9yz8qWMMw41ODqqvBv3rwYVi6V5VkgQS2FZIY1AOWTn
+          TtsC/AnoQpZTbucukGJKHA9thLbjhTTIQmqTxJeMN4mjpQsqbwoOAoXyxA/w+HPxmRNUxafjQrkGhjKOsSb8W6rAhQtBkUSlWRbp
+          VVvbX4czYArEWLznNlfc5gWT1BYe5ZvkSlsZRww0hIF2VV5MjPC123ywK7wgu+HSRiEHfukCb6vQeHTBpE3eHY9OzmFwfPGmf9qG
+          fQGpL4MYE7AfgmQpoqOXdJFjwvQmgX2wjZF1XDTp7IjYihtSztF3IoqgPvNTWu9zyeTy7PcLL8hzYpXxQpEyX5ZOVelhJYixImeT
+          FOt0gCX16fDgi0LT5UU6lR9LtLQEUUemqjkSwIB/n6vHKQ7RDVWfT+FJhhmWu1Rb3xpeo9loRlCFQgQu4PLgxfoquuuQLY3Gbwc/
+          1SjvqKQLrHL2VXuyzoGQPfUTEqslwNqUEKOjA30Tu1Brdix9ziL7Yf8IGs6G2IfrWm/AeGhiMFrmWH7KoiJgou7AS2hCGxolnqSl
+          2nFYat1rPAC/XGmjon5r4rHEHEhkLpWbLgzeHJ9NRv2Po8lJ/3LUH37Uu8enp7i6GI0nl1eX/ZHTQT9d6wfOtnY429p0tvUEZ1v/
+          xNnWytnWv+TsfeYV1BPKV3XbJ94vHcYITyQMcfsQa62zV6+/x+qCLLpv0brdT9lMjwqR+kmit4Vq8ImWmmYL8KfZjdQrgTQ8DNg3
+          FbTN26SCDNUcG3UX7O2jqnOi6SNAu31GJXZofH64tp3tTBWlHkboMaX3VGLXnAmlOirhHZ1GLApF4NkzHEay1kspTq/1Ra33iodD
+          DHgPb9+LyNGxsXWYnC0hhXhnmTz9t9E0yMEyi1Q6G96h6hFDZeFcj8qVjZSFYbJhUYHd0rUBCraxGLIoUpOV4wShBTXj20gwHNz/
+          nxRqN/Z+lsdVjFO+S/At45+aX1xIFzsl/AVKGDTDstbD2YgDUomUREo7cgfMVRQJKhEGnm+cPuBsmVK2FFwPqTmGHi7N2Z1+rgrH
+          Ru+ea6mqjo2WuVurYvMx9v10MYzHqrnas4n6ihvj55e5H1X4A//nUIdrvVdWJvlbapqf1hk/1uTyApu8Ta5e46H+4rP+Am86hCa/
+          CgAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
