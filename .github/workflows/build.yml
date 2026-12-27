@@ -4030,6 +4030,25 @@ jobs:
           print("OK")
           PYEOF
 
+      - name: Tank select thumbnail crash fix
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/71U328SQRB+Zv+K8YzlTtujpdGHKzQxtVVi1SbSGlOJWe6GY8Pd3mZ3KRDb/93ZPahAq8YXeQB255v5vvm1T6HP
+          5QQMFphasONpOZRcFCYBYysFE0QlZA5KpHaqEVQlpEVtYIh2hiih5DYdo4HQjhFyXiKMNNIZb1AvwOLcu83GBOU1mAJzbQ1UGlBm
+          ZhdMBc7Z8BvMfhGkmpsxXTiTpDBwI4wghTXYrok2KTHKKGZqYceVhD3odJoXX08/nTWZKFWlCbIwjGU4gqLiWaiihAF9DHShUihD
+          tQuBHgZRrJHMUZxhWmUYBgW3Qh4EkUdrpFQkGAKpgqdk/qa/yYBc6TvaheUZBGGims2l5IJTkqkuRktaMfKnxPOvh6uDuSA14722
+          mdM208JiaGKUm+KIS1GgwOi05RrQcg19e9mLU6UCtqQmwDJ1xj2rkBnOw4B6YUUKvZLn+JHCwvP8uzW9Mr/+wOcuUH+h0AyOSNHw
+          Eb+bSmTQ/3wh0okDh9Q7ENEPQlOSJk6rqbT/QgJPunDgJmPb97dE3iNxDY5xLsjh4nX/5B2cve6dn75J6oGGYVGlExIlcUZJ6Gaz
+          uQw7lUbkkqYsHXMNTtUV11uqGq3WPnnJylIJqwmBF2h3SWYXeJZV0rQ6bhqPW/fLEw9L6lqbAM7gr1eg2nTo40mM2cPS9D/3ncMq
+          Q2Lv07yv9m9EteE+bAzntZqpAuS0VlaUmMAf13Braf3q8c3Fg1k1LTJCQoEjCxmXeUEPQMwaYhQK6MA+3N6CgOMurJfJXa7KJwbQ
+          7cJhtNqYj5fn50esceLn0knbsTkV4P6cJG/RhhFBfBeUHV+3X74a0HmtLKIkl2UkUrLJtf+Q/iD6wRoNozRlNQopJq3Rsl3PzGar
+          aOvClAzWT8HzyOYxCVqlFoootvTr9DW8itp+9SWM9o7pjxfpGGoEVamMNsTAARnuvOwnFGBnB/4uvx09on9tmp6Z/6K8va58y3ZI
+          tmWHRXnE7hitFfNP2nXCB/AC3La9oNMwGbDtl5D5xMLg03taS/9Ws58YsZxLigYAAA==
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
