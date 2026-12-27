@@ -4121,6 +4121,35 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Map selection fixes
+        shell: bash
+        run: |
+          # Map selection screen: game type value shows just BATTLE / RACE; unused map list rows are blanked so a short tab (Addons) no longer shows leftover maps.
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          def once(s, old, new, what):
+              if s.count(old) != 1: sys.exit("PATCH FAILED: %s matched %d time(s), expected 1" % (what, s.count(old)))
+              return s.replace(old, new)
+
+          p = "src/game/TankGUI.cpp"
+          s, crlf = load(p)
+          s = once(s, "tg.GetSettings()->Deathmatch ? Text.Get(TEXT_MAPTYPEBATTLE) : Text.Get(TEXT_MAPTYPERACE), BID_GameType, mx, my);",
+                      "tg.GetSettings()->Deathmatch ? \"BATTLE\" : \"RACE\", BID_GameType, mx, my);", "game type value")
+          s = once(s, "				if(k >= nv) break;\n				float y = ry + (float)r * rowp;\n",
+                      "				float y = ry + (float)r * rowp;\n				if(k >= nv){ GuiEnt(\"guibutton\", \"button1\", CVec3(.560f, y + .0045f, 0), CVec3(MS_CW, MS_CH, 0), CVec3(1, 1, 1), \"\", BID_None, false, 0, 0); continue; }	//Blank the rows a short tab does not use.\n", "blank rows")
+          save(p, s, crlf)
+          print("OK")
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
