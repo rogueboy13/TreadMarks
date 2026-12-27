@@ -4150,6 +4150,36 @@ jobs:
           print("OK")
           PYEOF
 
+      - name: Main menu layout
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          kUpOr/Xid9zUXz3GP9EYeMaxDQAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
