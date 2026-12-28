@@ -4337,6 +4337,36 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Fewer translucent draws
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          zkxFEAAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
