@@ -4315,6 +4315,28 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Distant bots think less
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/6VWbW8aRxD+zP2KyVV29gw+g6PmA9iWKAYX1Y6txEpV1VW03O3BKsfuaXf9gpv8987sHhiIm7iqJSNmZuf9mRl+
+          guFDJYycC+W6MNHOQsENFEbPwc0EZHwuDMevUn0GcSfMAt6YHNgv2p3r/J3gJgFt4K2bLXkjYhUG9UAq6wTPQRe1qmf3vGFR8sqK
+          HJykhxZ4niN1W4HVJJfGS4wF6/gCMm2MyFwKA60KOYXgClguCn5bOugkLXgKCVjnsL3ijIhx+HM7SeGDVNNSQFXyhTCgVblIo2rh
+          ZlrBPhwdvb76Y3g5eh3JeaWNA7uwUYQeoNQ8Z1XSjQD/LByDroRiVQtiM4mT1GCOLElzkelcsLjkTqpOnPjXRrhbo8DiI/SaofjG
+          3KgYVfETQ6xpLBXYJHiz/E6QcduCzJRF7VYWnup6/+vmgjEyEjyuYrun2O6NdILZVKjN4GpfWqENdKTLvAVK3Lfgfsbdk0ubZvpW
+          OYbyBF4dQ6dLVUnFg3QsvupfD36FUX98Pjztwo6FOXfZDLu4E9rKLCYoEF6ZQ2Ynhh1gZL61YTb5l0ItQ8JIK0w5tiY7mCJ8DobK
+          Sbe45upzOoujukr4ou5S5BtU5xU3JlqXwG+dzo28E71Qrm+5DakccIlwuSD9disQAwqT6F7j4OBUIhaR9FMSJqIU1iK8nVDdgGSl
+          HSyEgymaVeA8lqE/RnMqD/C34HMXeRpimYv5RBhs3nbft/O+FsZwqV6QtHhwAmtJKU0/5eWl6sXb3IkfjR7UzALtPLFphlorCueH
+          sg/DtD5m6wOG+M38aKZZMcXMng9h9h/SzKrqh4k+mUdux7vYYm2kGzjf5kr8w3baLjaSRi5uDeR6uxTOC4JHVJ7hlxdF32jIglG5
+          RlLlv4kFu4kvhJ0hzGhBnSPa7A1OKtCTM+HGyn3kJdsN2SVLKP9fI88YCG19Xi2U57uKVNJ15REVfEPd343vmRj9yMIoGPCdKaYv
+          6EzYGu9xszjaHC/qDy5AtloSCYXbH++fXNPks4+/75+MaJ6vadMly2Diba2/o4bfLaXOAyIjn/QKkru78CrcI4rLk4UuS31/jlcF
+          jxQxyNc74dKxHZQSD3U/c2iaJVvCD8Lgld0Q+jAJkBe0/ZEHZ/2L4cXl6fDT+/5gmPjwGmEiyvwBA7zSVjqp1Z/tv/AmkvqAz9OH
+          Foof18WH6+JHEh9SHdHGnv9segX6/kgpU8705GRjwvbWqWRZo7e4lkqLvwq2Vfys7m2QK6U35OUr/i+XePMYtnrUW0r9Vm8261Z4
+          A0fYGvjyBRhb2/tNYNi65Gx8muDtoncJHOMxCFWruzonzNROe7B+Q3zeT4jxb5M6zK8RQgXx4s/Ic/D1P0WifwCOrpabnwkAAA==
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
