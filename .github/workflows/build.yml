@@ -4180,6 +4180,28 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Insignia none cross
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/8VWbW8iNxD+zP6K6Z6isxuysEikCZBWJCUQtddEgYpWQoo2u17WusXe2iaAovz3jr3LS5JrlX4qEvhlxs88M57x
+          8AkmkfgKmuUsNh2IMyk1F3P4TQoGqVRgMgZcaD4XPAKdyZWGCB7lmiWg8BsrqbVVMCxKQKYQCWCLwmxAF1HMAq/YmEwKOIFe7/Pd
+          n4Pb688eXxRSGdAb7XkJSyGXUUIK2vEAPxouQBZMkKIOvnr0aaAQmdAgYbFMGPHzyHAR+tRpK2aWSoBGpSJHe8SfqZnw8Sj+0jpU
+          ayQImpbWdPTELLiuI/k8rczy1K06zv4hXAlmQUqLO24ry22luGFEB0y8JlfZkgIx0JDMkzoItqrDKovM3qQOYrkUhqCcwncXEHZs
+          VAK25ob4d/3J1Qiu+ze/Dn7uwJGGRWTiDGN+lIDhCwRGB9m6wIvDzdCHIyAWvv4Klv5DoLaUkGmGLvtaxY15tGCNgTDcbIa/3wSZ
+          71VBQgV3SRn13P1Ubvmf0EmOiTK8vn/40v8DWu1T/xvb7bBlt6slBtLdQba/A88rXnGwOWkZxEXxjkPxhoM2GPMYniRPYDK+Vnie
+          pKhpYF2HcrLZTlbbSUaft8pXBPVQA2XIqBmEZ6kdfmi7oWmHVtB0i3ZKu/BiU8L7X8y+tXpli+9DVmuNRv+gXolZSUh4NJciyrUt
+          W72I8hz0X8tIMU1tvdjCX/AkyZkra1vzgeNQK1GneAmlbTpk4nKZBlOemIxgUo7eiUaMzzNDaLdE4CmZQg9CdJA6oPC8hU6ne/Fo
+          J7ZgYfPsQFzaj9coWMMxrOB7FyRMkw1ubXAr223hKyQsgDtfh0ebOmcHUFIRLgwkuN3s4tCDFg7HxxS2Il6KOPQu4NROUPhcnq6Y
+          mL27HBqohPj44FkC3VeKhaVskJtlVYfC0iUJ/AQnBjpgaCXZHpqML+WaxNZHgkdPLPvSL4pmps5fK9q8FY2co07FjSObRef7xKqG
+          8CC/SpNlkr2Uj16ZKhnLC6b8N0VXw4S64zG+KS47bK5g69BM7HoF5kqtxvDMcMnxSSEzf77kfBHN2aPCJsLUDG3MfP64PTDzsazg
+          4PNRI9vqC9pt609wGlpXg/DcrVrtM+fefycD/q7vpdbA+xjUWK4ZsJMfx8yMjcK+SfqTycPl/e10PLh/GA8mN1/6w4GFnvm0i+7Y
+          ttqBjCfMuVMo9sTZKnjvuYN+/jj27jX4tyjAyzcoVAGOROLaO1b67p0IbBCE/SfgltuH+6B5egUyw151+wsKXXv3/gZCiEN9UggA
+          AA==
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
