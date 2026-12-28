@@ -4258,6 +4258,33 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Billboard orientation fix
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          BJnrvH+HMWn/N+j9A9Il/w7oDAAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
