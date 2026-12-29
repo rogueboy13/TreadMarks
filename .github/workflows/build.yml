@@ -4367,6 +4367,25 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: GPU profiling
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/8VV30/bMBB+Jn/FLROQSCXAa8s2dbTNEIVmbQFNqoRM4iQWrh3Z7kI17X/fOf0FVela7WF9qBLf3Xff3XfnfIQW
+          I5mQ2rC4DiUzOURKpoxT+ATnYHIKYXQHTENJmKEJpFIBMZWBigRkCpTEOSSKlKBpbJgU4GW8wwTTuV8DLSvfMeOcoV2KRAMTYIh4
+          DrjMgCgKihJepTFsTIEgrA2xCYGkhqrqVZeksDzsc8J0wcm0cglgwGVZOREBQqox4Y1FEWExwTrOwEyUsKEYXxBlkHYaOMXU5Mj2
+          BC4ujqMf7V7n2GHjQqJZT7XjJDQFLkniFX7dAfxphJIFFV5RA1c9uX6AxBPPDxKsK6Gey4lh4tz1K29FbVLQ6IRcYzSP1Ei4GIr/
+          2Jj5u22G9mfZNPlJLbiuQax4Ok/L0uqtXuV/DTcDsyCzjEtupeVWKtTL0wEVb8nNc0mBGJhI8qQGgpY1KHNiVil1EMuJMB7affiA
+          s1C3XQnoCzOeGzWHl9+g07zqtlt1ONQwJibOcToOk0pDT2OB9KXAecDDcxcOwbPwtTew/juNWlBCpgWW7GoVn2ZkTE+HVCnCRJC7
+          zrxFaJ5L5FTqzIty6QuOjcDeGsgeE94TDXf9tMAJwfFoHJyevhoWVANnNGVZEKdZMBKbgXLs+LpY75GNi+KvdFfwduuqFGtHb0kv
+          vSz4DlRw2UJ82InLwQFLPVs8rnByTafeyL2hOm/NVq7LtNEjnCKwLiE1V8LcE+4dzbj6jdlU/jPIBoCVSptD571ZUEC7u1baLxje
+          RP1ex4s6j4Ne96rlN+D+IYgkn/bxMjv5HHZb0j5R5aHpt7t/DLKeMbE36NHRSjIfFpfiElpLzpJ1jp4VakANLmumg1CRImexXh60
+          6NMk68r4Oao2TsMXCLv99m3rsdu7vK72sj2AOpzhAm5H+j4hnJnpgsx/yLtPr0qCe7hNz2G/eTt4X5uhIkJvFHXXwH3YGhu0je23
+          uy1z1FP4XdrIdbewfZjmk2Trljw0I3QNqfg6SYMBfoI3L8ZGt712AWM23WTVd9n5A1PGPM2mCAAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
