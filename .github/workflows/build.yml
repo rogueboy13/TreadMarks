@@ -4528,6 +4528,49 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Buffer function loading fix
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/61WbU/jOBD+3PyK2SCWGIWyvftWOE5wUA6pQIXYW62EtHKTSWKR2lHstPTQ/vcbO6FNWpY9cVehENszz8w88xLv
+          wEg8QaJKMBlCVHKdwUKYDK5RZ39NFfwGg6E7S/mMBHiea0hzXFxJYQIGUyRdBGE0qclYLSDgMgat3NZtgfJyDJGSBp8MA3wS2ujQ
+          Hl+OL77sadoxKLVQEpJKRoZeNOgqyoBbM5coz6okwVIDJytFqaZ8mi9BKgO54jHGfbgn36ZOqAVhpSU5k6CJMowhFiVGhjSTUs1c
+          OHEp5qSyyJBMi1IbkIgECMHC2jWTUkWncVyi1uwIREJK3EDCRU7+OwChi5wvIbchOYOVJnUhtUFOfhkuH/u5SiFFOlcSSZIemi+F
+          TMmuiLK+VyxNRrEfwPHx3uTrxe1ozxOzQpUG9FJ7XoyJizMo2NAD+mnKhyJSgyIEv5z6rF+SsYD1Y4xUjIGfcyPkwGdOukRTlRI0
+          CZGrER0/lA/SJ1V6shCaNfkMmtXWNJ+jBacgozJPGrMUvl0Nnf02XA1mQWqLK98W1rdFKQwGuo+y61xjS0nCIEMqj0NifxESK9ys
+          Tep+pCppAjpn8MEVIrHSpyIygT85vf/jTxidXo0vzoewq2HG61TvxmDEjIApQHwqKO20OfBhlzJL8GEHlv2AqBeXyNOCQvZ1GR3a
+          Bji8HNPfROXLO5Qxlv2oKHyvIYsEm2R5tqESGUKRWHKDwG/XcmBJK9prl4s0P6MOqvdqkfb6RcQtz7nhjUhr3YicY44GO7Y2ttia
+          40S6ZrIV8Ca7Vigh2mJLZCLZqhrXnNXxMs/VaJNaf65EDPfXoxLRTpQxNUtQUcOn0vUKWY7Zs/XR93dEYqvi25erm19/8XaEjPIq
+          Rjiu54ruZyfeDpEuEs+B3lamqMw5Tqt0rNKAZgz1cJTxEvbtsAkdepxOc5xjzo68w8OzzSlh+CN1vzYlF2lmtmZDYGcU1VU9bzLq
+          DBp3pCBo9AlOfU8huFnJVxOu75llgTYM52NwOrm6uLm/+wr799eUcMrDSDLC1eJvFCENwYq83Cfvfqxmi6BWQlnNXnTeVLHl0FVx
+          9gpThlDzZHX27YEVICxtqDUjWDsJrfqkfN58Ho8pu506arZbyrWr0KrbbZnaN2gV7qbMVKncglVJ/Y159nrNic2ofUVS+XTk9UQS
+          uCVbNbA7PLGH3WrqdcMJWtnYGvfdZvWJnd5W4D8F6CjUGB1WglViX1Vfyza6bbaCVYZf113JOl0i6UMregbvpuL07myN2AmQwX9k
+          qAO9Dp7BO1nr4q0IYfBOJhu8Zv70XImqR0Jok/nx4yYNdqcVgFuuMI/qurbFTFC/wwCGcDCg3Y3J5g795j423L7r1BehEJommZEg
+          ansZgcvJ50Zc9x/sh374Fo4dcnxOFxy6YuFrcJ0bjwMM4ZNluek+9Xjkfff+3cT37czPMC9ce7zjm0Efr4D+w0shWSlNOyEM6L72
+          3f8fcR4RC5/Zr+WI58QD2ofu+tyzP4JKv82n6lay5wfZe9mbHZzQps0+vYmp8rfl7WFr5P1UnaZ4bGnbuK157g7p/QMpckaP1QsA
+          AA==
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
+      - name: Menu without scatter
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/6VVbU/iQBD+bH/FuEZpL1jga1ETg+iZEzWGM7mEhCztlO5Zts3uViDG/36zLQhy+HInH0p3ZvaZZ56Z7u5BD2UB
+          OlSIUoPMIM3kGBVZuDH0bxIU9MSZgWmC0q7nkOX0xmUEYZppDGBUGJPR9t+FNsDzHLkq3ZHQ1cqHTiZjMS6z9RWXWhhhdxxDC0ZK
+          yLG2yJClEWAcY2hgxMMHcCOMeZEaaHq+k89Nkkk4hKOj2u2v7s15zRGTPFMG9Fw7DoUSeR65uRc4QD+Lbpm6eR2YGjHPV0huz48w
+          zCJ0WcqNkC3mldEKTaEkaArKUx6Se6AGktFWenp1WKxBUIxXZdP8ES24rkOo0niRVsTlKijzr8NVYBakyvjCbWq5TZUw6Gof5Wty
+          i1yZJAxKRArVQeK0Tu3gZpVS+2FWSOOS34NdkjWwqvg4E8Zlt6f9znc4P7286p4FsK9hwk2YYAT7ERgxIWAqEGc56U7GFoN9cC18
+          /RWs94ZQS0rENKeSmVZhY8wn2OijUlxIP2HOQiJyL1rklN1ZFMVovJAwhTQwHkbpjWyzTetkOTntnUZjc4yoKWE5YH4Yj/2B3I6X
+          kPCbPXuDcpjnH5JeodsxLjNsmDapk7FZxln4j7lw+XBBL58is7MjYtcWfy5k9APn7oD1UCdnQlOT5ldCGz2gYQIbcoHmUpp7nroH
+          FVmvXQ3nl0G2Arxq1fb9LwotmVDENoE2FOpKI8z84ufl5yQibv3bwxMzz3HIo8hOPpxA02/GHkgR0uEQUbxLTfP+DvwGrWazjC07
+          +A4YHBysN/3fscnMtnC3W+D4GE77/WGndza8vux077q9m/uu92Slt2kUTrJHtAePiYJgwmduqw4rR9WjxRdsVIF2/cw+mYBCdtcL
+          e4K7EtX12rCOCc/0iV5nyzskgHEmEbgpy/G/TLXybyhU2xMyTIsIga2mIqFDt/aO7/8PGEJldI2k24a0vJucP2OqI6xaBwAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
