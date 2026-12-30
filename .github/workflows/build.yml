@@ -4683,6 +4683,24 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Projectile range fix
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/7VU72vbMBD9HP8VN4+20nCchLIvSVNou5YNCg1d2BjrGIp1jrU5kpGUphlsf/tOtpv+WmkZWyAG6e7evXv37Jcw
+          seYbZl6V6EAbKI2eo4VLoZUrQHiwgi6G4AsEtxBl2TWzkA/ZsiyVnoO3KDxKEDCjG/TgKqs8Auunr2EBKyWRg3DgjWkAYIZroyX8
+          GvT7sEhvEWhLA48VZGapfSgkDiUK52GX4ERmjXOQG0uMKELZHhiRUxakFSsNTv1AUA6WOisCdcnTqFr7wmjowt7ezuTT8dnJTqQW
+          lbFEdu2iSGJOcwvJKj6MgH4OxmAq1KxKILazmKc0pGQ8lZgZiSwuhVd6EPM626JfWmpMSVUpMgpf2AsdUyk9eQLtGRTl8KabE5cY
+          wF0CmS3ztq3K69Ow7n8brgELIE3HDbdV4LYKojGXor5Lru1lNGFQI1PKBDSuEliRcjctXVpLzSjO4cUYBsOgSopXyrN4cjA9egsn
+          B+9Oj98MYcvBQvisoHVvSfBqQcA0IF5VtEC6HMSwBSzAJ3dg+SNCXVMiphWNHDub9eZigb1j7ZVfHwqHaRFHrUqU0W4pqhfUzhV3
+          crr2kAuJowvdeV+b6KxxaeMosuyoEfFebnNaKH1IhhxDP+3no06vd1r7bUb8ZbC4FVItr02HNLdeP3gLah9WN+8ST5+iUtAy7/vg
+          cRmyqnpaiM6mR3pkdK7mS4tsm71ix9Puvscrkh85/5xbAv+SwMQ45ZXR5IgEigTqrHWFXy1qmZdiTqBBKR6k6nz42N2fmHJ9TsHu
+          /oGUU/o0uGY4tr3pzK+V/q9kVM5u4Gl550LCXrtIDg9C4zb0N4ME5Z+5qanQ35+5qaagMchwOC2U/s7q0X7Sv9fbeNNTWSB8EmSi
+          R9ZkKfo2UqUNqINRo/fGxrvBxmHSf94kGPxPYtQf1eg3gOuVok0GAAA=
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
