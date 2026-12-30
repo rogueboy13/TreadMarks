@@ -4623,6 +4623,66 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Helicopter collisions
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          DQAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
+      - name: Helicopter rotors
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
