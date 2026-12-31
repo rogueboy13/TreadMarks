@@ -4762,6 +4762,29 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Helicopter weapon grant fix
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/5VWW0/jOhB+pr9iyIrdZCmlrXReykXqQoFK0PYs4axWpUJOMm0jEjuyXbIV4r/v2EkvlAI6CJJ4PJ7rN5/5AleY
+          xKHINErIkWWCK2ASYcp4hBGImQY2YTGHfIocn0iLgUqEhlgBppmeg6unCCnT4RSUZlJDmCCTChIhFJY2AbmOdYyqSnZi0pSYiiey
+          b84Kjgom8RNyYJqOMRLHKXq1SjbXUzp8AMfH3wa/O/2Lb5U4zQT5UHNVqUQ4tupu5rUqQD8KTkBkyN2sCo4MHK8mkba9WoShiNB1
+          EqZj3nA8qy1RzyQHRUpZwkLavpf33KGj9PSqUK6Bklde4U2xJzTGKY9QJuPSbTy2q5b1v26uMGaMFB6XseUmtlzGGl1VQ/46uNKX
+          4GSDHIkkqgLH3JSO6ZVLVQvFjGuX9j3YPYFGy1Slhn9i7TqDtn92BRft7nXnvAV7qmgQFXyvKK6rKEH8k2GoSdhwYA9cY776yqz3
+          TqEWIVGkGaXsKBkeTliKhx3T5rnP+GNt6lTKKpFG2aWKbVCZl7MTcw1Tgt+l7f0J1I9gIfqJ5khbD3t3Nw8/+td+v3c7IpXn+suR
+          88nZS8m4buv/ZzDFNEBJfdps8fYUf1IZtEkzzLJtiTKLhHHMI5diHbu7q1i/foXd/34dnPZQ17rqLIlpNtqhpj3X8553Dg8HKFPG
+          SboYyOr6NJry1Syigg0fLCEb1kKH0YiVkydt4orOQazplXNrghbLES7MEaQYHEMdhIRg/YO9D6yJKTUEiQgfCWHyEWnu3T0Cx17k
+          WUyxKgSEIsKKKaKzivPDMphNlzrnGQXfwNWD05P15m4vVMsWqiAtPidyIT4xZJbGSsV8Au4nNKWIc3Z2xkK6FjZ5ASF6H0PTvPf3
+          vWdSsOBTCe3S1j40jqyMmuwPDk71PMOHac4JK8NpPhrWRx6EgkDDZ7hQLL0RjQ5VMjLZmkQvURfg2tj3Ngy8xvhmnfbhn3rd6hXG
+          fjBK77tJxSi1o6j04RROCPtboq7CQCgibMGr0Lu7vl4868tfb5l07j1Df6azmT7HYDa5FhP37FZL1zE3ywKFxClJBJzujQBpVpAR
+          7bTAMeFucU9S596A8miVObwYh/nB6S3qLvFT2/cffl11z67KaaaJTYqgNnQ67UG/93BB8bdvbvqv0mVpKoy/D859duZ1Jwu8rNPN
+          QmqU31rv9Pyu/5uYnbrfPf8gjFu/7d/dVmGp9QzhlElIgmGzWR8dgcokAWHsJgGR2XrlifDt3WpvARM8mPlMDccXF7lZmg9F7cmh
+          cUIHmubB7DDS1729xwqov4MWC0IK/N8ZyvmWCnrvqaw1cKmzKmlj9FbWXMiK+IyMYLIBwCTwCsDQ30uFeMfePGrYYgZbho32aRW0
+          Rm/p3v6fUfkLNqR97hgJAAA=
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
