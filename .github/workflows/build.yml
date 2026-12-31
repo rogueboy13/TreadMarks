@@ -4739,6 +4739,29 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Helicopter weapon diagnostics
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/8VWUW/aSBB+Dr9i6iqtt+cQyMM9QJMTDU5BIpALzlVVQJGx1+Bm8Vq7S1wU9b93dtdAIKG9SCcdCcienZ35dr5v
+          PH4L7TScZlyqNALGp8DSjEpIuIAZZWnEc0UFFDTMeSbBVWF2X0U30ihtEAkaqpRn3sogKaOR8iBJBYVcUCmp9EDOuJLGFlcr+VLN
+          0PMIPn58f/XVH1y8r6TznAsFcikrlZgmCCWM3Zw0KoAfCafAc5q5uQeOmDikikljl1RjGvGYug5DCFndIcZbULUQiAOdchZGuDwS
+          o8zBrfhLPCjvIUUfYrPJ8IHq4Ag0Eiwp06aJuWuY/E/D2WA6iM24xlZobIVIFXVllWbb4MpcPMMYmIiz2IOMFli4Wag2KWU14otM
+          ubhO4M0p1Bu6KlX6PVWuc9UKzjtw0er2/HYDDiXMQxXNaAyHMah0joHxgPR7jgygse7AIbg6vLcVluwp1AoSIs3xyI4U0fE0nNNj
+          P1OpWl6jjxFAlOdOpawV+pVcVQxN5emcg4ODNHHfFAQijruzBW2OMjQWR2dDqrqIpBUEd1863fPO3adBLxj0PZgV8AfUSdMWeB3h
+          EQYLlS9Um04W0x6fuudDJdyR00GBrmXIFyyGjCuYUKtJGjdg5BCMGFwdnallTu9mRYanuZ0VY7SOnNEoQ4fmBiD8eCXEqQgzpXW3
+          e/SdEH7ratC/Gwat4Gbowedum5hi6HT6i8cMWfpAyePB8bEfRrPVqQTVtZXOa4IePEI0CwWwye3JSW3cBJmLNFOJyyYebBftMDYa
+          CudzjtcezLVCQDKsor7VFxJrWkD9FPV1on/CSCFQvDLFW9XDe6nG2GmYlyDqvxdULHdwty4vB2Sfy5OSr33sIwgh3dbHz20nK5sF
+          qG3I7I5u2ISUHL+m8obkk+ck494CV+DsFGqo0U1idNMLzTIWNc2jjRu4en1ssDj/YSwTx3W3uzVAVj4Q/XulBFmxhCogT4RS+7VQ
+          7DNdP2SOzgweow+LUltdDcSIRF9ooZBSH5YTpYRn9j0j6d+yu59MXUCLb5eigm41zEX32tdjCbdhmZIU3r3DGfCwYCbEL5036rZ1
+          kyrU8xJRAgulStLb/s1lKdjhGDE81n6ssuAjvPSRbIx7Nzfol6TNNQn1P39Dgu1LO1h10dd9uybCTt0J49E9bDiQTNvXVf19Pz6j
+          Zx11Hw3490JN9TZNys50fXm6BK+YLPixmz6FksIHquP98+XorBXH1o7TIRf8G4oiZVTXYM3gxuwBYurf9HoePHigW8WDmvlvtdt+
+          P+gGX+8uBtfnft8Pnsyk/yW3zfsITzMrXmb+TFWZWQeyisVFpELxHbK7w47f65JXtP5h+dbm2THBaGKbf3MWdCmFZg6qH//VKVUu
+          sVvwfSSHvzAqvx85oGdyfxDA+bXfCvy2mb97FFW2Nr44vqQh895Y+QkXngqHvwoAAA==
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
