@@ -4813,6 +4813,29 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Helicopter second crosshair
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/5VWbW/bOAz+HP8Kzoeuds9xm24D7pK2QNeXrcCyFkWx7rANhWrLkVBH8iyliRv0vx8pv6TJ7j6sKBJRIh8+pEgq
+          f8BHnstEF5aXQzA80SqFpNTGCCZLMELPpZrAXPCSgxUc7mcyt32pYM5ZoZWB4P3lp5vLzwNgaCmtgaksS12GMJd5DkLaGC4szAw3
+          zv49K0uev3CRa/3gbFenJ90h8pJaxV5RWaEV9OHgYPvqn7PL821PTgtdWjCV8byUZ4jD0qAIhx7gn4FDtOUqKCLwy3s/jEuOx2Gc
+          YoQpD/ycWakGfui0S25npQKDSkXOEjz+Xn5XPpriZxhBIwNGbcLam2GPnMBNhKHkWeNWZk4aOv8v4WowAqk9dtzmxG1eSssDE3O1
+          Tq7xpRVioCOdpxEoPo/wOphduTRxomfKBngewqtDGAwpKzFfSBv4V8c3Jx/h/Pji09npELbwephNBE9hCzMupwiMAfJFwROLmwMf
+          tiAg+GgNNvyfRLWUkGmBIfumTHYnbMp3z5SVtrpGHcvUQ5wUhe81uUK95q48phKhSzLs9WQWTO7uV/cPr1+D4Cy3Ao5gL97LaOPV
+          RGhjaYVEkA2zlrlocOfmqn9U7065Ed1OVfC7TC54OpmpcOl7yJYc+r/vsoMT2DLhsre7e9u1hei6aNv82iNzPctT6oUhsFxjPzmT
+          WZ5HFIdC/vcVXnNeuW68dVbHcgo6c5pMTmOv1+t94ckbEPYxAvGEMSz3IsD/wTPKtFeMSOlEFxUpBh3de51brb4NfkRkHI7o89ve
+          D0SgGJ0RZoLUKXEhHKdpB0A7/aPLLDPcNuYtk/EsHzP79k3gGNE1j6lsRLGpghpPLxUajCVkWAcWRIpMJi6pq8h3KDHX2tasE9RI
+          tMkCkWK1CtddUrXiAkXhItoh1T9J2HeCoUw91cf7zXF/pWtGzRoVFqNG6ZBMRvBMFD/rcupS0XLGPOFlFBJbiDqN8hd2cYiceP0s
+          LRJrXbjvF4zoO3SuBrh/SFmhItwMvnUSko3IR7DGpCbXepUW3b7d6+4y02XQnBlK7T4duPVBp+dEdD+I32EAZEWhicKxatjt1Dbw
+          5bZ/NGZFfP6B2wvSaSNqkogToE/b+2uBGhoay5YeiiO4xxn80JB/brLJJxqHVqNFQv/omlU3WCsIWdf1h4vTyGms6goE9fDyFy6o
+          RAW4EUW7u04Qd6lxTPIfBY0jlqK+0nl1zRVyepQ0dlG5KwNcExDNiUGbwibrkiouWAc4YdOYQHBsKg67UJvXaK2dWbiWfJchTYdf
+          ByWfQjQIxsdfgwHe3Sa1FnkuU+vqhZQ2gKsWuF8DD34HWHA5EXYD2WVgUY/JfTcnSTxA8e+/GrFaP63a0xBuxqclm3+lFz5YCBzA
+          dzyCeoEsJncLUf8OoIwv6KNa51ZzoBJ69nCQe+61bx7J+klxjxKmsZX8eoGv7+bD7bmfE96/fAoQfwgJAAA=
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
