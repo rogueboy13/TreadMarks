@@ -4930,6 +4930,56 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Helicopter weapon aim like main gun
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          H4sIAAAAAAAC/9VWbU/jRhD+HP+KqSsOm3OchFNPanipEC93lY4WlQjU3qFqsdfxCmfX3d28HeK/99m1E0h0VGq/FSHIzuzOPDPz
+          PAPf00deiUzVlmsyPFMyZ3pJc85qJQ0xMSG+YJmtllSJB0625DRhQtJ4KofEKiXH3iaV4QlpJgzPSWmq1JxrfLxfereLUwublQkx
+          mZNVc6Zz78m0MqZkQu8askyPuaV5ySUJS8LQXNgSydi9mlra/4FyPtacG1IFHjNLudA8s0LJNKiXtlSSunR4uHv1+/mvF7uBmNRK
+          WzJLEwQ5LwCK5VEdDwPCl6EjUjWXUZ1QqO/DONUc7jjN0YWcR2HFrJCDMPa3NbdTLcngUl2xDO4v+osM8RQ/44TaMwGsiZtshs24
+          C24SFFkVbVpR+NPQ538ZrgnmgjQZ19jmDttcC8sjk3K5Ca7NpSRiIJGq8oQknydoIrPPKU2aqam0EfwxfXdEg6HrSsoXwkbh1cno
+          9CNdnPz86fxsSDsGA8akMLwdjEhMEBgF8kWNTsM4CGmHIhc+2Qgbv9KoFSQgrVFyaHTWG7MJ751LK+zyN9yxTD6kWV2HQdsr3Gtn
+          FfgxtdWFxqLsjAo4LY0uR6L+I9oMM1rWnPZG8aPrZhj2ercleEiMyjXNQbT7qahsF7Na8bxWQtqhJ6QBNtLTCo/MBt0pciSnty/J
+          bB1Vv8XmFZfR+4bJUlkqmAZzizgN2kJmSuSow0nw1iM5EzqCBo2lS2bfuUEkbbVI2uZszg/olL/YHPfgR2e3jPXq9t4sfgw6Nzx7
+          R1/R0Md+QvgePB00xstp5fJFX5Mm5Sw+oF+UnjhfhEPQEUW0QuD400/7RfzYBi8rR+W/tC2i2ef+He2R//UWv/ab0/4dAs4+D2A8
+          QmdkET3AvgoY43NZbWakp1VOVOWwN+DzGbB0rqf3/t6qZpSZe5SdBlDuAH3icmxLf691Ih48x/S+AX+dsYq3fvQCRurhKXLj4pmy
+          a9csxqN++mMR06mqly/sHuZT8BT8G2KGjpqgY811uMXvTsejHF11jy3u/+lIC6RWu352j2jsLQ1VTsDC5x4CSafXuxAL7rar52I5
+          rdDUQlXYxWa9hZXEKmdY5tZWPHVbJwCibydGxGunBvduSwxp4J60/d4r2QJlRBD8kmtXLb15Q6cjfPiA98PhB26xWIH4yunshlUC
+          a+in12/QkKJI84myHKYRdpAnnYsawR3f3HaPnTWKse837x3S+37fBV+bXTCPcy/uex50WjLN8/a0rUBXwaXTwbPotjqfEEqG/MGC
+          eb4K2ozpiLrMCFDc2Hw4nLBF1HXcwrL0ZyGj5jjPoQdszQM33oF7x5B3v4jg6N95v5cNvPvO6yTXJHoKGg5N3O7dppCf5UtNlxD1
+          uqCyUUJnLbWV4R/1/ULgZavwspV42Wq8bEVebqj8db56zW+Ivmzk1JTmq1jl/7/Ri+g/E6qsmxmtG7Fwf0zcjLf+mQj8vzjB3+3s
+          rqW/CQAA
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
+      - name: Helicopter remove second crosshair
+        shell: bash
+        run: |
+          # Helicopter: remove the second crosshair (the secondary weapons now aim exactly like the main gun, so it was redundant).
+          python - <<'PYEOF'
+          import sys
+
+          def load(p):
+              s = open(p, "rb").read().decode("latin1")
+              return s.replace("\r\n", "\n"), ("\r\n" in s)
+
+          def save(p, s, crlf):
+              if crlf: s = s.replace("\n", "\r\n")
+              open(p, "wb").write(s.encode("latin1"))
+
+          p = "src/game/EntityRacetank.cpp"
+          s, crlf = load(p)
+          a = "		if(g_barrelCross && health > 0.0f && !ghost && TP->type_heli){"
+          b = "		if(g_barrelCross && health > 0.0f && !ghost && turretattached && TP->turretmesh && TP->type_fixedgun){"
+          if s.count(a) != 1 or s.count(b) != 1: sys.exit("PATCH FAILED: crosshair anchors matched %d / %d, expected 1 / 1" % (s.count(a), s.count(b)))
+          i, j = s.index(a), s.index(b)
+          if not (i < j and j - i < 4000): sys.exit("PATCH FAILED: crosshair block has an unexpected size")
+          s = s[:i] + s[j:]
+          save(p, s, crlf)
+          PYEOF
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
