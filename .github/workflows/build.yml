@@ -4836,6 +4836,48 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Helicopter bot AI
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
