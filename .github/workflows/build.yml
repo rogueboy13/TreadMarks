@@ -5013,6 +5013,36 @@ jobs:
           B64
           gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
 
+      - name: Helicopter terrain walls and followers
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
