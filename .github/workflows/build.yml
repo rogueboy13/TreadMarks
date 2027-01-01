@@ -4980,6 +4980,39 @@ jobs:
           save(p, s, crlf)
           PYEOF
 
+      - name: Helicopter hull ground and map edge collision
+        shell: bash
+        run: |
+          f=/tmp/tmstep_$$
+          base64 -d > $f.gz <<'B64'
+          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
+          B64
+          gzip -dc $f.gz > $f.sh && bash -eo pipefail $f.sh
+
       - name: Install zlib (32-bit)
         shell: pwsh
         run: |
